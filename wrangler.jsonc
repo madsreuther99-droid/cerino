@@ -1,0 +1,11 @@
+{
+  "name": "cerino",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-09-01",
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "durable_objects": { "bindings": [
+    { "name": "PLAN", "class_name": "Plan" }, { "name": "WATCH", "class_name": "Watch" }, { "name": "IMPORT", "class_name": "Import" },
+    { "name": "PROFILE", "class_name": "Profile" }, { "name": "DIRECTORY", "class_name": "Directory" }, { "name": "CHEF", "class_name": "Chef" }, { "name": "PLACE", "class_name": "Place" }, { "name": "INBOX", "class_name": "Inbox" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Plan", "Watch", "Import", "Profile", "Directory", "Chef", "Place", "Inbox"] }],
+  "ratelimits": [{ "name": "LIMIT", "namespace_id": "4101", "simple": { "limit": 300, "period": 60 } }]
+}

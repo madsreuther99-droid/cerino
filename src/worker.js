@@ -1,0 +1,337 @@
+// The small server behind Cerino. Runs on Cloudflare Workers. Guests need no account.
+import { DurableObject } from 'cloudflare:workers';
+import '../public/prompts.js';
+const J = (x, s = 200) => Response.json(x, { status: s, headers: { 'cache-control': 'no-store' } });
+const cut = (s, n) => String(s ?? '').slice(0, n);
+const DATE = /^\d{4}-\d\d-\d\d$/, TIME = /^\d\d:\d\d$/;
+
+// Provider of free tables and photos. Swap it by keeping the same three functions.
+const serp = async (env, params) => {
+  if (!env.SERPAPI_KEY) throw new Error('The table service is not set up yet');
+  const r = await fetch((env.SERP_BASE || 'https://serpapi.com') + '/search.json?' + new URLSearchParams({ ...params, api_key: env.SERPAPI_KEY }));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(cut(j.error || 'The table service answered ' + r.status, 200));
+  return j;
+};
+// Opening hours from Google Maps as text, e.g. "12–3 PM, 5–11 PM"
+const hours = h => {
+  if (Array.isArray(h)) h = Object.assign({}, ...h); if (!h || typeof h !== 'object') return null;
+  const out = {}, D = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']; let any = false;
+  const one = (t, ap) => { const m = t.trim().match(/^(\d{1,2})(?::(\d\d))?\s*([AP]M)?$/i); if (!m) return null; let n = +m[1]; const a = (m[3] || ap || '').toUpperCase(); if (a) n = n % 12 + (a === 'PM' ? 12 : 0); return n > 24 ? null : String(n % 24).padStart(2, '0') + ':' + (m[2] || '00'); };
+  for (const d of D) { const t = h[d]; if (typeof t !== 'string') continue; any = true; const s = t.replace(/[\u202f\u2009\u00a0]/g, ' ');
+    out[d.slice(0, 3)] = /24 hours/i.test(s) ? [['00:00', '00:00']] : /closed/i.test(s) ? [] : s.split(',').map(x => { const [a, b] = x.split(/[–—-]|\bto\b/), e = (b || '').match(/[AP]M/i)?.[0]; return a && b ? [one(a, e), one(b)] : [null]; }).filter(x => x[0] && x[1]); }
+  return any ? out : null;
+};
+const find = async (env, q) => {
+  const j = await serp(env, { engine: 'google_maps', type: 'search', hl: 'en', q }), p = j.place_results || j.local_results?.[0];
+  if (!p) return null;
+  const t = (p.serpapi_google_maps_table_reservation_link || '').match(/reservation_token=([^&]+)/)?.[1];
+  return { name: p.title, address: p.address, dataId: p.data_id, token: t ? decodeURIComponent(t) : null, lat: p.gps_coordinates?.latitude, lon: p.gps_coordinates?.longitude,
+    hours: hours(p.operating_hours || p.hours), price: typeof p.price === 'string' ? p.price : null, type: Array.isArray(p.type) ? p.type[0] : p.type || null, website: p.website || null, phone: p.phone || null };
+};
+const slots = async (env, o) => {
+  let place = null, token = o.token;
+  if (!token) { place = await find(env, o.q); token = place?.token; }
+  if (!token) return { place, slots: null };
+  const j = await serp(env, { engine: 'google_maps_table_reservation', no_cache: 'true', reservation_token: token, party_size: o.pax, date: o.date, time: o.time });
+  const list = (j.reservation_options || []).flatMap(x => x.time_slots || []).filter(x => x.available)
+    .map(x => ({ time: x.time_iso8601.slice(11, 16), link: x.booking_options?.[0]?.link || null }));
+  return { place, token, slots: [...new Map(list.map(x => [x.time, x])).values()].sort((a, b) => a.time.localeCompare(b.time)) };
+};
+// One object per restaurant, shared by everyone. A question is asked once and the answer serves all, so cost follows the number of restaurants and not the number of people
+const key = (...a) => a.map(x => String(x || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()).join('|');
+const at1 = (env, k) => env.PLACE.get(env.PLACE.idFromName(k));
+const KEEP = { critics: 30, team: 14, look: 14 }; // days
+export class Place extends DurableObject {
+  constructor(c, e) { super(c, e); this.fly = new Map(); }
+  // Many people asking at once share one request
+  once(k, f) { if (!this.fly.has(k)) this.fly.set(k, f().finally(() => this.fly.delete(k))); return this.fly.get(k); }
+  async kept(k, ms, f) { const o = await this.ctx.storage.get(k); if (o && Date.now() < o.end) return o.v; return this.once(k, async () => { const v = await f(), life = typeof ms === 'function' ? ms(v) : ms; await this.ctx.storage.put(k, { v, end: Date.now() + life }); return v; }); }
+  async know(kind, r) {
+    return this.kept('k:' + kind, v => (Object.values(v).some(x => Array.isArray(x) ? x.length : x) ? KEEP[kind] : 2) * 864e5, async () => {
+      let m = [{ role: 'user', content: globalThis.PROMPTS[kind](r) }];
+      for (let i = 0; i < 4; i++) { const a = await ask(this.env, { messages: m, tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 8 }] }), j = await a.json(); if (!a.ok) throw new Error(cut(j.error?.message || 'The agent did not answer', 200)); if (j.stop_reason === 'pause_turn') { m = [...m, { role: 'assistant', content: j.content }]; continue; }
+        const t = j.content.filter(c => c.type === 'text').map(c => c.text).join(''), b = t.lastIndexOf('```json'), c = b >= 0 ? t.slice(b + 7) : t; return JSON.parse(c.slice(c.indexOf('{'), c.lastIndexOf('}') + 1)); }
+      throw new Error('The agent took too long. Try again.');
+    });
+  }
+  async slots(o) { await this.ctx.storage.setAlarm(Date.now() + 9e5); return this.kept(`s:${o.date} ${o.time} ${o.pax}`, 18e4, () => slots(this.env, o)); }
+  async link(site) { return this.kept('og', v => (v ? 30 : 3) * 864e5, () => ogOf(this.env, site)); }
+  async alarm() { const l = await this.ctx.storage.list({ prefix: 's:' }), old = [...l].filter(([, v]) => v.end < Date.now()).map(([k]) => k); for (let i = 0; i < old.length; i += 100) await this.ctx.storage.delete(old.slice(i, i + 100)); if (old.length < l.size) await this.ctx.storage.setAlarm(Date.now() + 9e5); }
+}
+// Messages straight to the phone. The push only wakes the phone, which then fetches the text here
+const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+const PUSH = /^https:\/\/(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|([\w-]+\.)*push\.apple\.com|([\w-]+\.)*notify\.windows\.com)\//;
+export class Inbox extends DurableObject {
+  async on(endpoint) { await this.ctx.storage.put('e', endpoint); }
+  async send(m) {
+    const l = (await this.ctx.storage.get('l')) || []; l.push(m); await this.ctx.storage.put('l', l.slice(-10)); const e = await this.ctx.storage.get('e'); if (!e) return false;
+    const { jwk, pub } = await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName('top')).keys(), j = o => b64(new TextEncoder().encode(JSON.stringify(o))), head = j({ typ: 'JWT', alg: 'ES256' }) + '.' + j({ aud: new URL(e).origin, exp: Math.floor(Date.now() / 1000) + 43200, sub: 'https://github.com' });
+    const k = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']), sig = b64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, k, new TextEncoder().encode(head)));
+    const r = await fetch(e, { method: 'POST', headers: { ttl: '86400', urgency: 'high', authorization: `vapid t=${head}.${sig}, k=${pub}` } }); if (r.status === 404 || r.status === 410) await this.ctx.storage.delete('e'); return r.ok;
+  }
+  async take() { const l = (await this.ctx.storage.get('l')) || []; await this.ctx.storage.delete('l'); return l; }
+}
+const tell = (env, topic, m) => env.INBOX.get(env.INBOX.idFromName(topic)).send(m);
+const min = t => +t.slice(0, 2) * 60 + +t.slice(3);
+
+// One invitation is one object, so two friends can answer at once without overwriting each other
+export class Plan extends DurableObject {
+  async make(p) { await this.ctx.storage.put('p', p); await this.ctx.storage.setAlarm(Date.now() + 60 * 864e5); }
+  async read() {
+    const p = await this.ctx.storage.get('p'); if (!p) return null;
+    const v = await this.ctx.storage.list({ prefix: 'v:' });
+    return { ...p, votes: [...v.values()] };
+  }
+  async vote(id, name, yes) {
+    const p = await this.ctx.storage.get('p'); if (!p) return null;
+    const v = await this.ctx.storage.list({ prefix: 'v:' }), k = 'v:' + id;
+    if (!v.has(k) && v.size >= 40) return null;
+    await this.ctx.storage.put(k, { name, yes: yes.filter(i => i < p.places.length) });
+    return this.read();
+  }
+  async alarm() { await this.ctx.storage.deleteAll(); }
+}
+// The table lookout checks every half hour and sends one message to the phone
+export class Watch extends DurableObject {
+  async start(o) { await this.ctx.storage.put('o', o); return this.alarm(); }
+  async stop() { await this.ctx.storage.deleteAlarm(); await this.ctx.storage.deleteAll(); }
+  async alarm() {
+    const o = await this.ctx.storage.get('o'); if (!o) return 'stop';
+    if (Date.now() > o.until ) { await this.ctx.storage.deleteAll(); return 'over'; }
+    try {
+      const r = await at1(this.env, key(o.q)).slots(o); if (r.token) o.token = r.token;
+      const hit = (r.slots || []).find(x => Math.abs(min(x.time) - min(o.time)) <= 60);
+      if (hit) { await tell(this.env, o.topic, { title: 'Free table', body: `${o.name} has a table for ${o.pax} at ${hit.time}`, url: hit.link || '/' }); await this.ctx.storage.deleteAll(); return 'fundet'; }
+    } catch (e) { console.log('watch', e.message); }
+    o.n = (o.n || 0) + 1; await this.ctx.storage.put('o', o);
+    await this.ctx.storage.setAlarm(Date.now() + 30 * 6e4); return 'venter';
+  }
+}
+// Google login. We ask only for saved places. With 30 or 180 days of access the server can fetch them again without a new login
+const G = 'https://www.googleapis.com/auth/dataportability.saved.collections', DP = 'https://dataportability.googleapis.com/v1/', DAY = 864e5;
+const sidOf = req => (req.headers.get('cookie') || '').match(/(?:^|; )gi=([\w-]{36})/)?.[1], acc = (env, i) => env.IMPORT.get(env.IMPORT.idFromName(i));
+export class Import extends DurableObject {
+  async put(o) { await this.ctx.storage.put('o', { ...(await this.read()), ...o }); await this.ctx.storage.setAlarm(Date.now() + 180 * DAY); }
+  async read() { return this.ctx.storage.get('o'); }
+  async drop() { await this.ctx.storage.deleteAlarm(); await this.ctx.storage.deleteAll(); }
+  async alarm() { await this.ctx.storage.deleteAll(); }
+}
+const google = async (req, env, u, at) => {
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return J({ error: 'Google login is not set up on this server yet' }, 503);
+  const back = u.origin + '/api/google/callback', sid = sidOf(req), base = env.GOOGLE_BASE; // GOOGLE_BASE is only for tests
+  const go = (to, c) => new Response(null, { status: 302, headers: { location: to, ...(c !== undefined ? { 'set-cookie': `gi=${c}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=${c ? 180 * 86400 : 0}${u.protocol === 'https:' ? '; Secure' : ''}` } : {}) } });
+  const token = b => fetch((base || 'https://oauth2.googleapis.com') + '/token', { method: 'POST', body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, ...b }) }).then(r => r.json());
+  const pack = async t => (await fetch((base ? base + '/v1/' : DP) + 'portabilityArchive:initiate', { method: 'POST', headers: { authorization: 'Bearer ' + t, 'content-type': 'application/json' }, body: JSON.stringify({ resources: ['saved.collections'] }) })).json();
+  if (at === 'google/start') {
+    const id = crypto.randomUUID();
+    return go('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: back, response_type: 'code', scope: G, state: id, access_type: 'offline', prompt: 'consent' }), id);
+  }
+  if (at === 'google/callback') {
+    if (!sid || u.searchParams.get('state') !== sid || !u.searchParams.get('code')) return go('/#google-nej', '');
+    const t = await token({ code: u.searchParams.get('code'), redirect_uri: back, grant_type: 'authorization_code' }); if (!t.access_token) return go('/#google-nej', '');
+    const j = await pack(t.access_token); if (!j.archiveJobId) { console.log('google', j.error?.message); return go('/#google-nej', ''); }
+    await acc(env, sid).put({ token: t.access_token, refresh: j.accessType === 'ACCESS_TYPE_TIME_BASED' ? t.refresh_token || null : null, job: j.archiveJobId, last: Date.now() });
+    return go('/#google');
+  }
+  const box = sid && acc(env, sid), o = box && await box.read(); if (!o) return J({ error: 'Continue with Google again' }, 401);
+  if (at === 'google/out' && req.method === 'POST') { await fetch((base || 'https://oauth2.googleapis.com') + '/revoke', { method: 'POST', body: new URLSearchParams({ token: o.refresh || o.token }) }).catch(() => {}); await box.drop(); return new Response(null, { status: 204, headers: { 'set-cookie': 'gi=; Path=/api; Max-Age=0' } }); }
+  if (at === 'google/again' && req.method === 'POST') {
+    if (o.job) return J({ state: 'waiting' }); if (!o.refresh) return J({ state: 'once' }); if (Date.now() - o.last < DAY) return J({ state: 'fresh' }); // Google allows one export a day
+    const t = await token({ refresh_token: o.refresh, grant_type: 'refresh_token' }); if (!t.access_token) { await box.put({ refresh: null }); return J({ state: 'once' }); }
+    const j = await pack(t.access_token); await box.put({ last: Date.now(), ...(j.archiveJobId ? { token: t.access_token, job: j.archiveJobId } : {}) }); return J({ state: j.archiveJobId ? 'waiting' : 'fresh' });
+  }
+  if (at === 'google/status') {
+    if (!o.job) return J({ state: 'idle' });
+    const j = await (await fetch(`${base ? base + '/v1/' : DP}archiveJobs/${encodeURIComponent(o.job)}/portabilityArchiveState`, { headers: { authorization: 'Bearer ' + o.token } })).json();
+    if (j.state === 'IN_PROGRESS') return J({ state: 'waiting' });
+    if (j.state !== 'COMPLETE' || !j.urls?.length) { await box.put({ job: null }); return J({ error: 'Google could not pack your places. Try again.' }, 502); }
+    const z = await fetch(j.urls[0]); if (!z.ok) return J({ error: 'The file from Google could not be fetched' }, 502);
+    const body = await z.arrayBuffer(); await box.put({ job: null, token: null });
+    if (!o.refresh) await fetch((base || 'https://oauth2.googleapis.com') + '/revoke', { method: 'POST', body: new URLSearchParams({ token: o.token }) }).catch(() => {});
+    return new Response(body, { headers: { 'content-type': 'application/zip', 'cache-control': 'no-store' } });
+  }
+  return J({ error: 'Not found' }, 404);
+};
+// Photos as web links. Nothing is copied or stored, the phone loads the picture straight from Google Maps or the restaurant's own site.
+// Finding the place and its photo names is free at Google. Each picture counts, and the first 1,000 a month are free
+const gp = (env, path, mask, body) => fetch((env.PLACES_BASE || 'https://places.googleapis.com') + '/v1/' + path, { method: body ? 'POST' : 'GET', headers: { 'x-goog-api-key': env.GOOGLE_PLACES_KEY, ...(mask ? { 'x-goog-fieldmask': mask } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) }).then(async r => r.ok ? r.json() : Promise.reject(new Error('Google photos answered ' + r.status)));
+// First the picture the restaurant itself shows when its page is shared. That link is found once and serves everyone. Google Maps fills in the rest
+const ogOf = async (env, site) => { try {
+  const u = new URL(site); if (u.protocol !== 'https:' || !/\.[a-z]{2,}$/i.test(u.hostname) || /^(www\.)?google\./.test(u.hostname)) return null;
+  const r = await fetch(env.SITE_BASE || u.href, { headers: { accept: 'text/html', 'user-agent': 'Cerino (link preview)' }, signal: AbortSignal.timeout(6000) }), t = (await r.text()).slice(0, 300000);
+  const m = t.match(/<meta[^>]+(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image)["'][^>]*>/i)?.[0].match(/content=["']([^"']+)/i)?.[1]; if (!m) return null;
+  const x = new URL(m.replace(/&amp;/g, '&'), u.href); return x.protocol === 'https:' && !/logo|favicon|icon\b/i.test(x.pathname) ? { url: x.href, by: u.hostname.replace(/^www\./, ''), at: u.origin } : null;
+} catch { return null; } };
+const imgs = async (env, q) => {
+  const n = Math.min(5, Math.max(1, +q.n || 1)), out = []; let pid = /^[\w-]{10,300}$/.test(q.pid || '') ? q.pid : null;
+  if (/^https:\/\//.test(q.site || '')) { const o = await at1(env, 'site|' + cut(q.site, 600)).link(cut(q.site, 600)); if (o) out.push(o); }
+  if (out.length < n && env.GOOGLE_PLACES_KEY && q.q) try {
+    const lat = +q.lat, lon = +q.lon;
+    if (!pid) pid = (await gp(env, 'places:searchText', 'places.id', { textQuery: cut(q.q, 200), pageSize: 1, ...(q.lat && Number.isFinite(lat) && Number.isFinite(lon) ? { locationBias: { circle: { center: { latitude: lat, longitude: lon }, radius: 300 } } } : {}) })).places?.[0]?.id || null;
+    const P = pid ? (await gp(env, 'places/' + pid, 'id,photos')).photos || [] : [];
+    for (const p of P.slice(0, n - out.length)) { const j = await gp(env, p.name + '/media?maxWidthPx=640&skipHttpRedirect=true'), a = p.authorAttributions?.[0]; if (/^https:/.test(j.photoUri || '')) out.push({ url: j.photoUri, by: cut(a?.displayName, 60), at: /^(https:)?\/\//.test(a?.uri || '') ? a.uri.replace(/^\/\//, 'https://') : '' }); }
+  } catch (e) { console.log('photo', e.message); }
+  return { pid, l: out };
+};
+// A shared Google Maps list, read fresh each time. Google has not documented the format, so this can break if they change it
+const listOf = async (env, q) => {
+  const b = env.LIST_BASE || 'https://www.google.com', idIn = t => decodeURIComponent(t).match(/(?:!2s|placelists\/list\/)(?:l_)?([\w-]{20,60})/)?.[1]; let id = /^[\w-]{20,60}$/.test(q.id || '') ? q.id : null, at = q.url || '';
+  if (!id) id = idIn(at);
+  for (let i = 0; !id && i < 5; i++) {
+    let v; try { v = new URL(at); } catch { break; } if (v.protocol !== 'https:' || !/^(maps\.app\.goo\.gl|goo\.gl|(www\.|maps\.|consent\.)?google\.[a-z.]{2,6})$/.test(v.hostname)) break;
+    const r = await fetch(env.LIST_BASE ? env.LIST_BASE + v.pathname : v, { redirect: 'manual' }), l = r.headers.get('location'); if (!l) break; at = new URL(l, v).href; id = idIn(at);
+  }
+  if (!id) throw new Error('That is not a link to a shared Google Maps list');
+  const read = async n => { const r = await fetch(`${b}/maps/preview/entitylist/getlist?authuser=0&hl=en&gl=dk&pb=!1m4!1s${id}!2e1!3m1!1e1!2e2!3e2!4i${n}!16b1`); if (!r.ok) return null; const t = await r.text(); try { return JSON.parse(t.replace(/^\)\]\}'/, ''))[0]; } catch { return null; } };
+  let d = await read(500); if (!Array.isArray(d)) throw new Error('Google did not open the list. Check that it is shared with a link.');
+  const total = Number.isFinite(d[12]) ? d[12] : (d[8] || []).length; let L = d[8] || [];
+  for (let i = 0; i < 4 && L.length < total; i++) { const e = await read(Math.min(12000, total + 1)); if (Array.isArray(e?.[8]) && e[8].length > L.length) L = e[8]; else await new Promise(f => setTimeout(f, 400 * (i + 1))); }
+  const N = (v, m) => Number.isFinite(v) && Math.abs(v) <= m ? v : null;
+  return { id, title: cut(d[4] || 'Google Maps list', 80), total, l: L.map(p => { const i = p?.[1] || [], a = typeof i[4] === 'string' ? cut(i[4], 200) : ''; return { name: cut(p?.[2], 120), address: a, city: cityOf(a), lat: N(i[5]?.[2], 90), lon: N(i[5]?.[3], 180), cid: Array.isArray(i[6]) ? i[6].join(':') : '', ...(typeof p?.[3] === 'string' && p[3] ? { note: cut(p[3], 300) } : {}) }; }).filter(p => p.name) };
+};
+const cityOf = a => { const p = a.split(',').map(x => x.trim()).filter(Boolean); if (p.length < 2) return ''; let i = p.length - 1; if (!/\d/.test(p[i])) i--; for (; i >= 0; i--) { const c = p[i].replace(/\b[A-Z]{1,2}\d[\dA-Z]?\s*\d[A-Z]{2}\b/, '').replace(/\b[A-Z]{2}\b(?=\s*\d)/, '').replace(/[\d-]{3,}/g, '').replace(/\s[ØVNSK]{1,2}$/, '').replace(/\s+/g, ' ').trim(); if (c.length > 2 && !/^\d/.test(c)) return cut(c, 60); } return cut(p.at(-1), 60); };
+const ask = (env, b) => fetch((env.AI_BASE || 'https://api.anthropic.com') + '/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model: env.AI_MODEL || 'claude-haiku-5-5', max_tokens: 8000, ...b }) });
+// The chef lookout. One lookout per chef, however many follow. It looks once a week and only writes when a source says the chef has a new kitchen
+export class Chef extends DurableObject {
+  async start(o, topic) { await this.ctx.storage.put('f:' + topic, 1); if (await this.ctx.storage.get('o')) return 'watching'; await this.ctx.storage.put('o', o); await this.ctx.storage.setAlarm(Date.now() + (+this.env.CHEF_FAST || 7 * DAY)); return 'watching'; }
+  async stop(topic) { await this.ctx.storage.delete('f:' + topic); if (!(await this.ctx.storage.list({ prefix: 'f:', limit: 1 })).size) { await this.ctx.storage.deleteAlarm(); await this.ctx.storage.deleteAll(); } return 'off'; }
+  // Followers are told in rounds of 40, so a chef with a million followers works like one with ten
+  async round(o) { const l = [...(await this.ctx.storage.list({ prefix: 'f:', limit: 41, ...(o.after ? { startAfter: o.after } : {}) })).keys()], now = l.slice(0, 40); await Promise.all(now.map(k => tell(this.env, k.slice(2), o.msg).catch(() => {}))); if (l.length > 40) o.after = now.at(-1); else { delete o.msg; delete o.after; } await this.ctx.storage.put('o', o); await this.ctx.storage.setAlarm(Date.now() + (o.msg ? 500 : 7 * DAY)); }
+  async alarm() {
+    const o = await this.ctx.storage.get('o'); if (!o) return; if (o.msg) return this.round(o); if (this.env.CHEF_FAST) o.fast = (o.fast || 0) + 1;
+    try {
+      const r = await ask(this.env, { max_tokens: 2000, tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 4 }], messages: [{ role: 'user', content: `Search the web. Where does the chef ${o.name} work now?${o.place ? ` Last known at ${o.place}${o.city ? ', ' + o.city : ''}.` : ''} Only answer with a source from the press, a guide or the restaurant itself. Never guess. Reply with JSON only: {"found":bool,"place":str,"city":str,"left":true only if a source says they left the last known place,"src":"https link"}` }] }), j = await r.json();
+      const t = (j.content || []).filter(c => c.type === 'text').map(c => c.text).join(''), x = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)), a = cut(x.place, 80), l = v => (v || '').toLowerCase();
+      if (x.found && a && /^https:\/\//.test(x.src || '')) { const same = !o.place || l(o.place).includes(l(a)) || l(a).includes(l(o.place)); if (!same && x.left) { o.msg = { title: `${o.name} has moved`, body: `From ${o.place} to ${a}${x.city ? ' in ' + cut(x.city, 40) : ''}`, url: x.src }; o.place = a; o.city = cut(x.city, 40); } else if (!o.place) { o.place = a; o.city = cut(x.city, 40); } }
+    } catch (e) { console.log('chef', e.message); }
+    if (o.msg) return this.round(o); await this.ctx.storage.put('o', o); if (!(o.fast >= 1)) await this.ctx.storage.setAlarm(Date.now() + 7 * DAY);
+  }
+}
+// A profile. Read with the code, changed only with the secret from the phone that made it
+const sha = async t => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+export class Profile extends DurableObject {
+  async count() { return (await this.ctx.storage.get('n')) || 0; }
+  async read() { const p = await this.ctx.storage.get('p'); return p ? { ...p, followers: await this.count() } : null; }
+  // The first time a code is used it is locked to the secret
+  async own(sec) { if (!sec || sec.length < 32) return false; const s = await this.ctx.storage.get('s'); if (!s) { await this.ctx.storage.put('s', sec); return true; } return s === sec; }
+  async write(sec, p) { if (!(await this.own(sec))) return null; const was = await this.ctx.storage.get('p'); if (was?.ok && was.name === p.name && was.role === p.role && was.work === p.work) p.ok = 1; /* a new name, role or workplace needs a new check */ await this.ctx.storage.put('p', p); return this.read(); }
+  async verify() { const p = await this.ctx.storage.get('p'); if (!p) return null; await this.ctx.storage.put('p', { ...p, ok: 1 }); return this.read(); }
+  async wipe(sec) { if (!(await this.own(sec))) return false; await this.ctx.storage.delete('p'); return true; }
+  async follow(id, x) {
+    if (!(await this.ctx.storage.get('p'))) return null;
+    const had = await this.ctx.storage.get('f:' + id); await this.ctx.storage.put('f:' + id, x);
+    if (!had) await this.ctx.storage.put('n', (await this.count()) + 1); return this.read();
+  }
+  async unfollow(id) { if (await this.ctx.storage.delete('f:' + id)) await this.ctx.storage.put('n', Math.max(0, (await this.count()) - 1)); return this.read(); }
+  async followers(sec) { if (!(await this.own(sec))) return null; const l = [...(await this.ctx.storage.list({ prefix: 'f:', limit: 500 })).values()]; return { n: await this.count(), l: l.sort((a, b) => b.at - a.at).slice(0, 100) }; }
+}
+// Top tastebuds. Only people who turned it on themselves
+export class Directory extends DurableObject {
+  constructor(c, e) { super(c, e); c.storage.sql.exec('CREATE TABLE IF NOT EXISTS t(code TEXT PRIMARY KEY, n INTEGER, j TEXT); CREATE TABLE IF NOT EXISTS b(code TEXT PRIMARY KEY)'); }
+  set(code, p) {
+    const q = this.ctx.storage.sql;
+    if (!p?.pub || !p.places.length && !p.role || q.exec('SELECT 1 FROM b WHERE code=?', code).toArray().length) { q.exec('DELETE FROM t WHERE code=?', code); return; }
+    const c = {}; for (const x of p.places) if (x.city) c[x.city] = (c[x.city] || 0) + 1;
+    const j = { code, name: p.name, role: p.role || '', work: p.work || '', ok: p.ok || 0, count: p.places.length, cities: Object.keys(c).sort((a, b) => c[b] - c[a]).slice(0, 6), show: p.places.slice(0, 3).map(x => ({ name: x.name, city: x.city, cuisine: x.cuisine })) };
+    q.exec('INSERT OR REPLACE INTO t VALUES(?,?,?)', code, p.followers || 0, JSON.stringify(j));
+  }
+  // Made once, by itself, so there is nothing to set up for messages
+  async keys() { let k = await this.ctx.storage.get('vapid'); if (!k) { const p = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']); k = { pub: b64(await crypto.subtle.exportKey('raw', p.publicKey)), jwk: await crypto.subtle.exportKey('jwk', p.privateKey) }; await this.ctx.storage.put('vapid', k); } return k; }
+  top() { return this.ctx.storage.sql.exec('SELECT n,j FROM t ORDER BY n DESC LIMIT 100').toArray().map(x => ({ ...JSON.parse(x.j), followers: x.n })); }
+  block(code) { this.ctx.storage.sql.exec('INSERT OR IGNORE INTO b VALUES(?)', code); this.ctx.storage.sql.exec('DELETE FROM t WHERE code=?', code); }
+}
+const ROLE = ['Chef', 'Sommelier', 'Waiter', 'Bartender', 'Restaurant manager', 'Restaurant owner', 'Critic', 'Creator'];
+const place = p => ({ name: cut(p.name, 90), city: cut(p.city, 80), address: cut(p.address, 160), cuisine: cut(p.cuisine, 40), tz: cut(p.tz, 40), url: cut(p.url, 600), phone: cut(p.phone, 40), booking: cut(p.booking, 600),
+  lat: Number.isFinite(p.lat) ? p.lat : null, lon: Number.isFinite(p.lon) ? p.lon : null, face: Number.isFinite(p.face) ? p.face : null, flo: Number.isFinite(p.flo) ? p.flo : 4, wid: Number.isFinite(p.wid) ? p.wid : 18, outdoor: !!p.outdoor });
+
+export default {
+  async fetch(req, env) {
+    const u = new URL(req.url), q = Object.fromEntries(u.searchParams), at = u.pathname.replace('/api/', '');
+    if (!u.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
+    if (+req.headers.get('content-length') > 900000) return J({ error: 'Too large' }, 413);
+    try {
+      if (at.startsWith('google/')) return await google(req, env, u, at);
+      const dir = env.DIRECTORY.get(env.DIRECTORY.idFromName('top')), prof = c => env.PROFILE.get(env.PROFILE.idFromName(c));
+      if (req.method !== 'GET' && env.LIMIT && !env.CHEF_FAST && !(await env.LIMIT.limit({ key: req.headers.get('cf-connecting-ip') || 'x' })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429);
+      if (at === 'top') return J({ l: await dir.top() });
+      if (at === 'list') { if (env.LIMIT && !(await env.LIMIT.limit({ key: 'l' + (req.headers.get('cf-connecting-ip') || 'x') })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429); return J(await listOf(env, q)); }
+      if (at === 'img') return J(await imgs(env, q));
+      const v = at.match(/^profile\/(\w{16,32})(\/follow|\/followers)?$/);
+      if (v) {
+        const o = prof(v[1]), sec = req.headers.get('x-secret') || '', no = () => J({ error: 'Only the owner can change this profile' }, 403);
+        if (v[2] === '/followers') { const l = await o.followers(sec); return l ? J(l) : no(); }
+        if (v[2] === '/follow') {
+          const b = await req.json(); if (!/^\w{16,32}$/.test(b.code) || b.code === v[1]) return J({ error: 'Invalid' }, 400);
+          if (!(await prof(b.code).own(sec))) return no();
+          const id = await sha(b.code), p = req.method === 'DELETE' ? await o.unfollow(id) : await o.follow(id, { name: cut(b.name, 40), code: b.reveal ? b.code : null, at: Date.now() });
+          if (!p && req.method !== 'DELETE') return J({ error: 'This list is not shared right now' }, 404);
+          if (p) await dir.set(v[1], p); return J({ followers: p?.followers || 0 });
+        }
+        if (req.method === 'DELETE') { if (!(await o.wipe(sec))) return no(); await dir.set(v[1], null); return J({ ok: 1 }); }
+        if (req.method === 'PUT') {
+          const t = await req.text(); if (t.length > 400000) return J({ error: 'The list is too large' }, 413); const b = JSON.parse(t); if (!Array.isArray(b.places)) return no();
+          const p = await o.write(sec, { name: cut(b.name, 40), pub: !!b.pub && !!cut(b.name, 40).trim(), role: ROLE.includes(b.role) ? b.role : '', work: cut(b.work, 80), cv: (Array.isArray(b.cv) ? b.cv : []).slice(0, 12).map(x => cut(x, 100)), places: b.places.slice(0, 800).map(x => ({ ...place(x), saved: Number.isFinite(x.saved) ? x.saved : null })) });
+          if (!p) return no(); await dir.set(v[1], p); return J({ ok: 1, followers: p.followers });
+        }
+        const p = await o.read(); return p ? J(p) : J({ error: 'This list is not shared right now' }, 404);
+      }
+      const m = at.match(/^plan\/([\w-]{12,24})(\/vote)?$/);
+      if (m) { // open to anyone with the link
+        const o = env.PLAN.get(env.PLAN.idFromName(m[1])); let p;
+        if (m[2] && req.method === 'POST') {
+          const b = await req.json();
+          if (!cut(b.name, 40).trim() || !/^[\w-]{16,40}$/.test(b.voter) || !Array.isArray(b.yes)) return J({ error: 'Add your name' }, 400);
+          p = await o.vote(b.voter, cut(b.name, 40).trim(), [...new Set(b.yes)].filter(Number.isInteger).filter(i => i >= 0 && i < 3));
+        } else p = await o.read();
+        return p ? J(p) : J({ error: 'This invitation no longer exists' }, 404);
+      }
+      const boss = !!env.OWNER_KEY && req.headers.get('x-key') === env.OWNER_KEY;
+      const bl = at.match(/^top\/(\w{16,32})$/); if (bl && !boss) return J({ error: 'Not allowed' }, 403);
+      if (bl && req.method === 'PUT') { const p = await prof(bl[1]).verify(); if (!p) return J({ error: 'Not found' }, 404); await dir.set(bl[1], p); return J({ ok: 1 }); }
+      if (bl && req.method === 'DELETE') { await dir.block(bl[1]); return J({ ok: 1 }); }
+      if (at === 'caps') return J({ tables: !!env.SERPAPI_KEY, agent: !!env.ANTHROPIC_API_KEY, google: !!env.GOOGLE_CLIENT_ID, photos: !!env.GOOGLE_PLACES_KEY });
+      if (at === 'inbox') return /^[\w-]{12,60}$/.test(q.t || '') ? J({ l: await env.INBOX.get(env.INBOX.idFromName(q.t)).take() }) : J({ error: 'Invalid' }, 400);
+      if (at === 'push' && req.method === 'GET') return J({ key: (await dir.keys()).pub });
+      if (at === 'slots') {
+        const pax = Math.min(20, Math.max(1, +q.pax || 2));
+        if (!DATE.test(q.date) || !TIME.test(q.time)) return J({ error: 'Invalid time' }, 400);
+        if (!cut(q.q, 200).trim()) return J({ error: 'Invalid' }, 400);
+        return J(await at1(env, key(q.q)).slots({ q: cut(q.q, 200), token: '', date: q.date, time: q.time, pax }));
+      }
+      if (at === 'photos') {
+        const j = await serp(env, { engine: 'google_maps_photos', category_id: 'CgIYIA', data_id: q.dataId || '' });
+        return J({ photos: (j.photos || []).slice(0, 10).map(x => x.image || x.thumbnail) });
+      }
+      if (req.method !== 'POST') return J({ error: 'Not found' }, 404);
+      const b = await req.json();
+      if (at === 'push') { if (!/^[\w-]{12,60}$/.test(b.topic || '') || !(PUSH.test(b.endpoint || '') || env.PUSH_BASE && b.endpoint.startsWith(env.PUSH_BASE))) return J({ error: 'Invalid' }, 400); await env.INBOX.get(env.INBOX.idFromName(b.topic)).on(b.endpoint); return J({ ok: 1 }); }
+      if (at === 'know') {
+        if (!env.ANTHROPIC_API_KEY) return J({ error: 'The agent is not set up yet' }, 503); if (!KEEP[b.kind] || !cut(b.name, 120).trim()) return J({ error: 'Invalid' }, 400);
+        const r = { name: cut(b.name, 120), city: cut(b.city, 60), address: cut(b.address, 160) }; return J({ j: await at1(env, key(r.name, r.address || r.city)).know(b.kind, r) });
+      }
+      if (at === 'plan') {
+        if (!DATE.test(b.date) || !TIME.test(b.time) || !Array.isArray(b.places) || !b.places.length) return J({ error: 'Invalid invitation' }, 400);
+        const id = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+        await env.PLAN.get(env.PLAN.idFromName(id)).make({ from: cut(b.from, 40), date: b.date, time: b.time, pax: Math.min(20, +b.pax || 2), places: b.places.slice(0, 3).map(place) });
+        return J({ id });
+      }
+      if (at === 'watch') {
+        if (!DATE.test(b.date) || !TIME.test(b.time) || !/^[\w-]{12,60}$/.test(b.topic)) return J({ error: 'Invalid lookout' }, 400);
+        const state = await env.WATCH.get(env.WATCH.idFromName([b.topic, b.q, b.date, b.time, b.pax].join('|'))).start({ name: cut(b.name, 90), q: cut(b.q, 200), token: b.token || null, date: b.date, time: b.time, pax: Math.min(20, +b.pax || 2), topic: b.topic, until: Number.isFinite(b.at) ? b.at : Date.parse(b.date + 'T' + b.time + ':00Z') });
+        return J({ state });
+      }
+      if (at === 'chef') {
+        if (!cut(b.name, 80).trim() || !/^[\w-]{12,60}$/.test(b.topic)) return J({ error: 'Invalid lookout' }, 400);
+        const c = env.CHEF.get(env.CHEF.idFromName(key(b.name))); return J({ state: b.off ? await c.stop(b.topic) : await c.start({ name: cut(b.name, 80), place: cut(b.place, 80), city: cut(b.city, 40) }, b.topic) });
+      }
+      if (at === 'ai') {
+        if (!env.ANTHROPIC_API_KEY) return J({ error: 'The agent is not set up yet' }, 503);
+        const sid = sidOf(req); if (!boss && !(sid && await acc(env, sid).read())) return J({ error: 'Continue with Google first' }, 401); // free questions belong to one person, so they need a login
+        const r = await ask(env, { messages: b.messages, ...(b.web ? { tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 8 }] } : b.tools ? { tools: b.tools } : {}) });
+        const j = await r.json(); return r.ok ? J({ content: j.content, stop: j.stop_reason }) : J({ error: cut(j.error?.message, 200) }, 502);
+      }
+      return J({ error: 'Not found' }, 404);
+    } catch (e) { return J({ error: cut(e.message, 200) }, 502); }
+  }
+};
