@@ -1,5 +1,7 @@
 # Cerino
 
+**Try it: https://madsreuther99-droid.github.io/cerino/**
+
 An open source restaurant app. Every place is a matchbook, and every match is a free table.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/madsreuther99-droid/cerino)
@@ -16,6 +18,12 @@ An open source restaurant app. Every place is a matchbook, and every match is a 
 - **Grand tour.** A day or a week from your saved places, with opening hours checked by code.
 - **People.** Friends, followers, top tastebuds and professional accounts for chefs, sommeliers and waiters.
 - **Ranking.** Two places at a time, never stars.
+
+## Two ways to run it
+
+**GitHub Pages, no server.** Map, sun, places, hours, import from a file, ranking, sharing and pictures work. Pictures are links that the Photos workflow collects once a week from the restaurants' own pages.
+
+**With the small server in `src`.** Adds Continue with Google, lists that update by themselves, friends and followers, messages, free tables and the agent.
 
 ## Run it
 
