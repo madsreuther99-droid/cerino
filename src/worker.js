@@ -70,8 +70,8 @@ export class Place extends DurableObject {
     await this.ctx.storage.setAlarm(Date.now() + 3e4); await Promise.all(L.map(async r => { let v = { w: r.web ? 1 : 0 }; try { const x = await imgs({ ...this.env, GOOGLE_PLACES_KEY: '' }, { n: 1, site: r.web || '', name: r.name, city: r.city, cc: r.cc || '' }), g = x.l[0]; v = { ...v, ...(x.site ? { s: x.site } : {}), ...(g ? { u: g.url, p: g.s, b: g.by, a: g.at } : {}) }; } catch {} P[r.cid || r.name] = v; }));
     await this.ctx.storage.put('pics', P); if (todo.length > L.length) await this.ctx.storage.setAlarm(Date.now() + 50); else await this.ctx.storage.deleteAlarm(); }
   // One Google account, one collection. It is kept under a scrambled account number, so the same places are there on every device
-  async saveMe(t) { const old = (await this.ctx.storage.get('mn')) || 0, n = Math.ceil(t.length / 4e5); for (let i = 0; i < n; i++) await this.ctx.storage.put('m' + i, t.slice(i * 4e5, (i + 1) * 4e5)); await this.ctx.storage.put('mn', n); for (let i = n; i < old; i++) await this.ctx.storage.delete('m' + i); }
-  async loadMe() { const n = await this.ctx.storage.get('mn'); if (!n) return null; let t = ''; for (let i = 0; i < n; i++) t += await this.ctx.storage.get('m' + i); return t; }
+  async saveMe(t, since) { const m = (await this.ctx.storage.get('mat')) || 0; if (m > since) return 0; const now = Math.max(Date.now(), m + 1); await this.ctx.storage.put('mat', now); const old = (await this.ctx.storage.get('mn')) || 0, n = Math.ceil(t.length / 4e5); for (let i = 0; i < n; i++) await this.ctx.storage.put('m' + i, t.slice(i * 4e5, (i + 1) * 4e5)); await this.ctx.storage.put('mn', n); for (let i = n; i < old; i++) await this.ctx.storage.delete('m' + i); return now; }
+  async loadMe() { const n = await this.ctx.storage.get('mn'); if (!n) return null; let t = ''; for (let i = 0; i < n; i++) t += await this.ctx.storage.get('m' + i); return { t, at: (await this.ctx.storage.get('mat')) || 1 }; }
   async dropMe() { await this.ctx.storage.deleteAll(); }
   async packed(set) { if (set) await this.ctx.storage.put('lp', set); return (await this.ctx.storage.get('lp')) || 0; }
   // Google gives 1,000 pictures a month for free. This stops before that, so they never cost anything
@@ -394,8 +394,8 @@ export default {
       // Moves a collection and its Google login to another phone. The link works once and for one hour
       if (at === 'me') {
         const s = sidOf(req), who = s && (await acc(env, s).read())?.who; if (!who) return J({ error: 'Continue with Google' }, 401); const me = at1(env, 'me|' + who);
-        if (req.method === 'GET') { const t = await me.loadMe(); return t ? new Response(t, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }) : J({ l: [] }); }
-        const t = await req.text(); if (t.length > 6e6) return J({ error: 'Too large' }, 413); const b = JSON.parse(t); if (!Array.isArray(b.l) || b.l.length > 12000) return J({ error: 'Invalid' }, 400); await me.saveMe(t); return J({ ok: 1 });
+        if (req.method === 'GET') { const o = await me.loadMe(); if (u.searchParams.has('n')) return J({ n: o ? JSON.parse(o.t).l.length : 0 }); return o ? new Response(o.t, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-at': String(o.at) } }) : J({ l: [] }); }
+        const t = await req.text(); if (t.length > 6e6) return J({ error: 'Too large' }, 413); const b = JSON.parse(t); if (!Array.isArray(b.l) || b.l.length > 12000) return J({ error: 'Invalid' }, 400); const at = await me.saveMe(t, +b.at || 0); return at ? J({ at }) : J({ error: 'Another device was first' }, 409);
       }
       if (at === 'move' && req.method === 'POST') {
         const t = await req.text(); if (t.length > 6e6) return J({ error: 'The collection is too big to move' }, 413); const b = JSON.parse(t); if (!Array.isArray(b.l) || !b.l.length) return J({ error: 'There is nothing to move' }, 400);

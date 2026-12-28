@@ -11,10 +11,10 @@ const B = 'http://127.0.0.1:8794/api/google/', f = (p, o = {}) => fetch(B + p, {
 try {
   for (let i = 0; i < 60; i++) try { await fetch('http://127.0.0.1:8794/api/caps'); break; } catch { await new Promise(r => setTimeout(r, 500)); }
   const lg = async t => { const a = await f('start'), to = new URL(a.headers.get('location')).searchParams, ck = a.headers.get('set-cookie').split(';')[0]; assert.equal(to.get('scope'), 'openid'); return [ck, (await post('who', { token: 'ya29.' + t + 'a'.repeat(40), state: to.get('state') }, ck)).status]; };
-  const M1 = 'http://127.0.0.1:8794/api/me', [k1, s1w] = await lg('en'), [c2] = await lg('en'), [c3] = await lg('to'), [, s4] = await lg('fremmed'); assert.equal(s1w, 200); assert.equal(s4, 401);
-  assert.equal((await fetch(M1)).status, 401); assert.equal((await fetch(M1, { method: 'POST', headers: { cookie: k1 }, body: JSON.stringify({ l: [{ name: 'ø'.repeat(9) }] }) })).status, 200);
-  assert.equal((await (await fetch(M1, { headers: { cookie: c2 } })).json()).l[0].name, 'ø'.repeat(9)); assert.equal((await (await fetch(M1, { headers: { cookie: c3 } })).json()).l.length, 0);
-  assert.equal((await post('who', { token: 'ya29.' + 'a'.repeat(40), state: 'x.w' }, k1)).status, 401); assert.equal((await post('out?all=1', {}, k1)).status, 204); assert.equal((await (await fetch(M1, { headers: { cookie: c2 } })).json()).l.length, 0); revoked = 0;
+  const M1 = 'http://127.0.0.1:8794/api/me', [k1, s1w] = await lg('en'), [k2] = await lg('en'), [c3] = await lg('to'), [, s4] = await lg('fremmed'); assert.equal(s1w, 200); assert.equal(s4, 401);
+  assert.equal((await fetch(M1)).status, 401); assert.equal((await fetch(M1, { method: 'POST', headers: { cookie: k1 }, body: JSON.stringify({ l: [{ name: 'ø'.repeat(9) }] }) })).status, 200); assert.equal((await fetch(M1, { method: 'POST', headers: { cookie: k2 }, body: JSON.stringify({ l: [{ name: 'x' }], at: 5 }) })).status, 409);
+  assert.equal((await (await fetch(M1, { headers: { cookie: k2 } })).json()).l[0].name, 'ø'.repeat(9)); assert.equal((await (await fetch(M1, { headers: { cookie: c3 } })).json()).l.length, 0);
+  assert.equal((await post('who', { token: 'ya29.' + 'a'.repeat(40), state: 'x.w' }, k1)).status, 401); assert.equal((await post('out?all=1', {}, k1)).status, 204); assert.equal((await (await fetch(M1, { headers: { cookie: k2 } })).json()).l.length, 0); revoked = 0;
   const a = await f('start?places=1', { headers: { cookie: c3 } }), to = new URL(a.headers.get('location')), ck = a.headers.get('set-cookie').split(';')[0], st = to.searchParams.get('state'), T = 'ya29.' + 'a'.repeat(40);
   assert.equal(to.searchParams.get('response_type'), 'token'); assert.equal(to.searchParams.get('redirect_uri'), B + 'callback');
   assert.match(await (await f('callback')).text(), /google\/token/);
