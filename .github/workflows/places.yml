@@ -1,0 +1,23 @@
+name: Places
+on:
+  schedule: [{ cron: "41 4 25 * *" }]
+  workflow_dispatch:
+  push: { branches: [main], paths: [scripts/places.py, .github/workflows/places.yml] }
+permissions: { contents: write }
+concurrency: { group: places, cancel-in-progress: true }
+jobs:
+  build:
+    if: github.repository == 'madsreuther99-droid/cerino'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q duckdb
+      - run: python scripts/places.py out 2>&1 | tee log.txt
+        shell: bash
+        continue-on-error: true
+      - name: Save the directory
+        run: |
+          mkdir -p out && tail -c 3000 log.txt > out/log.txt && cd out && git init -q -b places && git add -A
+          git -c user.name="cerino" -c user.email="cerino@users.noreply.github.com" commit -qm "Open directory of places"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" places
