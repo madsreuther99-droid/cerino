@@ -95,3 +95,4 @@ dialog{border:0;padding:0;margin:auto;color:var(--ink);background:var(--bg)}dial
 .fc{display:block;flex:none;width:96px;height:120px;overflow:hidden;background:var(--ln)}.fc img{width:100%;height:100%;object-fit:cover;filter:grayscale(1) contrast(1.12)}.chef .cn{flex:1;min-width:0}.tm .fc{width:100%;height:auto;aspect-ratio:4/5;margin-bottom:10px}
 
 #filt:not(.all) .mo:not([aria-pressed=true]),#filt.all [data-more]{display:none}.al{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:14px 0}#anst{display:block}
+.al .it{display:block;min-width:0;width:100%;text-align:left;font-size:13px;line-height:1.3;color:var(--dim);background:none;border:0;padding:0;overflow:hidden}.al .it b{display:block;color:var(--ink);font-size:14px;margin-top:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
