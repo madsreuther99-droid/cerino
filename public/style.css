@@ -82,3 +82,4 @@ dialog{border:0;padding:0;margin:auto;color:var(--ink);background:var(--bg)}dial
 #send.only>:not(h2):not(#shl):not(#sclose2){display:none}#shl .btns{display:grid;gap:8px;margin:12px 0}#shl .btns .b{min-height:52px;text-align:left;font-weight:600}
 #send:not(.only) #sclose2{display:none}
 #v-map #mc{position:absolute;inset:0}#mc .maplibregl-ctrl-attrib{font-size:11px}#v-map:has(#mcard button) .maplibregl-ctrl-bottom-right{opacity:.0}
+#gform{display:grid;gap:12px;margin:14px 0}#shl .b[data-snd]{width:100%;text-align:center}

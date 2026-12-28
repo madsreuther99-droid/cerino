@@ -55,6 +55,7 @@ const slots = async (env, o) => {
 const key = (...a) => a.map(x => String(x || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()).join('|');
 let GRID; const town = (lat, lon) => { if (!GRID) { GRID = new Map; for (const x of TOWNS.split('\n')) { const [n, c, a, o, p] = x.split('|'), k = Math.floor(a) + '_' + Math.floor(o); GRID.get(k)?.push([n, c, +a, +o, +p]) || GRID.set(k, [[n, c, +a, +o, +p]]); } }
   let best = null, top = 0; for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const t of GRID.get((Math.floor(lat) + i) + '_' + (Math.floor(lon) + j)) || []) { const d = Math.hypot((t[2] - lat) * 111, (t[3] - lon) * 111 * Math.cos(lat * Math.PI / 180)), s = t[4] / (d + 2) ** 2; if (d < 45 && s > top) { top = s; best = t; } } return best && [best[0], best[1]]; };
+const mailKey = async m => { let [a, d] = String(m).trim().toLowerCase().split('@'); if (/^(gmail|googlemail)\.com$/.test(d)) { a = a.replace(/\./g, '').replace(/\+.*$/, ''); d = 'gmail.com'; } return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('cerino-mail|' + a + '@' + d)))].slice(0, 20).map(x => x.toString(16).padStart(2, '0')).join(''); };
 const at1 = (env, k) => env.PLACE.get(env.PLACE.idFromName(k));
 const KEEP = { critics: 30, team: 14, look: 14 }; // days
 export class Place extends DurableObject {
@@ -76,6 +77,7 @@ export class Place extends DurableObject {
   async shelve(o) { const old = await this.rawShelf(); if (old && old.l.length > 9) { const h = new Set(o.l.map(x => x.name)); if (old.l.filter(x => h.has(x.name)).length < old.l.length * .5) return false; }
     for (const r of o.l) if (r.lat != null) { const t = town(r.lat, r.lon); if (t) { r.city ||= t[0]; r.cc = t[1]; } }
     const t = JSON.stringify({ ...o, at: Date.now() }), n = Math.ceil(t.length / 4e5); for (let i = 0; i < n; i++) await this.ctx.storage.put('q' + i, t.slice(i * 4e5, (i + 1) * 4e5)); await this.ctx.storage.put('qn', n); if (!await this.ctx.storage.getAlarm()) await this.ctx.storage.setAlarm(Date.now() + 500); return true; }
+  async has() { return !!(await this.ctx.storage.get('qn')); }
   async rawShelf() { const n = await this.ctx.storage.get('qn'); if (!n) return null; let t = ''; for (let i = 0; i < n; i++) t += await this.ctx.storage.get('q' + i); return JSON.parse(t); }
   async shelf() { const o = await this.rawShelf(); if (!o) return null; const P = (await this.ctx.storage.get('pics')) || {}; for (const r of o.l) { const p = P[r.cid || r.name]; if (p?.s) r.web ||= p.s; if (p?.u) r.pic = { url: p.u, s: p.p, by: p.b, at: p.a }; } return o; }
   // The pictures for a whole list are found here, in the background and only once. Everyone who opens the list gets them with it
@@ -85,6 +87,9 @@ export class Place extends DurableObject {
   // One Google account, one collection. It is kept under a scrambled account number, so the same places are there on every device
   async saveMe(t, since) { const m = (await this.ctx.storage.get('mat')) || 0; if (m > since) return 0; const now = Math.max(Date.now(), m + 1); await this.ctx.storage.put('mat', now); const old = (await this.ctx.storage.get('mn')) || 0, n = Math.ceil(t.length / 4e5); for (let i = 0; i < n; i++) await this.ctx.storage.put('m' + i, t.slice(i * 4e5, (i + 1) * 4e5)); await this.ctx.storage.put('mn', n); for (let i = n; i < old; i++) await this.ctx.storage.delete('m' + i); return now; }
   async loadMe() { const n = await this.ctx.storage.get('mn'); if (!n) return null; let t = ''; for (let i = 0; i < n; i++) t += await this.ctx.storage.get('m' + i); return { t, at: (await this.ctx.storage.get('mat')) || 1 }; }
+  // Lists that others have shared with this address. The address itself is never stored, only a scrambled form of it
+  async gift(g) { const L = ((await this.ctx.storage.get('gifts')) || []).filter(x => x.id !== g.id); if (L.length >= 60) L.shift(); await this.ctx.storage.put('gifts', [...L, g]); }
+  async gifts() { return (await this.ctx.storage.get('gifts')) || []; }
   // An export that Google is still packing belongs to the account, so it is not lost when the page is closed
   async job(o) { if (o === undefined) { const j = await this.ctx.storage.get('job'); return j && Date.now() - j.last < 33e5 ? j : null; } if (o) await this.ctx.storage.put('job', o); else await this.ctx.storage.delete('job'); }
   async dropMe() { await this.ctx.storage.deleteAll(); }
@@ -170,7 +175,7 @@ const google = async (req, env, u, at) => {
   if (at === 'google/start') {
     const quiet = open && sid && u.searchParams.has('quiet'), places = open && sid && u.searchParams.has('places'), id = quiet || places ? sid : crypto.randomUUID();
     // Google does not let the login and the export share one question, so the login comes first and is enough on a new device
-    if (open && !quiet && !places) return go('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: back, scope: 'openid', state: id + '.w', response_type: 'token' }), id);
+    if (open && !quiet && !places) return go('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: back, scope: 'openid email', state: id + '.w', response_type: 'token' }), id);
     return go('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: back, scope: G, state: id + (quiet ? '.q' : ''), ...(open ? { response_type: 'token', ...(quiet ? { prompt: 'none' } : {}) } : { response_type: 'code', access_type: 'offline', prompt: 'consent' }) }), id);
   }
   if (at === 'google/callback' && open) return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Cerino</title><script>
@@ -182,7 +187,7 @@ if (!h.get('access_token')) location.replace(no); else if (w) fetch('/api/google
     const b = await req.json(); if (!sid || b.state !== sid + '.w' || !/^[\w.~+/=-]{20,3000}$/.test(b.token || '')) return J({ error: 'Continue with Google again' }, 401);
     const i = await (await fetch((base || 'https://oauth2.googleapis.com') + '/tokeninfo?access_token=' + encodeURIComponent(b.token))).json().catch(() => ({})); if (i.aud !== env.GOOGLE_CLIENT_ID) return J({ error: 'Continue with Google again' }, 401); // only a token made for Cerino counts
     let sub = i.sub; if (!sub) sub = (await (await fetch(base ? base + '/userinfo' : 'https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: 'Bearer ' + b.token } })).json().catch(() => ({}))).sub; if (!/^\w{3,60}$/.test(sub || '')) return J({ error: 'Continue with Google again' }, 401);
-    const who = b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('cerino|' + sub))).replace(/\W/g, '').slice(0, 40); const jb = await at1(env, 'me|' + who).job(); await acc(env, sid).put({ who, ...(jb || {}) }); return J({ ok: 1 });
+    const who = b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('cerino|' + sub))).replace(/\W/g, '').slice(0, 40); const jb = await at1(env, 'me|' + who).job(); const mh = i.email && String(i.email_verified) === 'true' ? await mailKey(i.email) : ''; await acc(env, sid).put({ who, ...(mh ? { mh } : {}), ...(jb || {}) }); return J({ ok: 1 });
   }
   if (at === 'google/token' && open && req.method === 'POST') {
     const b = await req.json(); if (!sid || cut(b.state, 60).replace(/\.q$/, '') !== sid || !/^[\w.~+/=-]{20,3000}$/.test(b.token || '')) return J({ error: 'Continue with Google again' }, 401);
@@ -430,6 +435,14 @@ export default {
       if (at === 'books') {
         const d = sidOf(req), who = d && (await acc(env, d).read())?.who, o = who && await at1(env, 'me|' + who).loadMe(); if (!o) return J({ error: 'Continue with Google' }, 401);
         const L = JSON.parse(o.t).l, W = L.filter(r => /^https:/.test(r.web || r.booking || '')), n = +q.n || 0; return J({ all: L.length, web: W.length, l: (await Promise.all(W.slice(n, n + 40).map(async r => { const b = await at1(env, 'book|' + cut(r.booking || r.web, 600)).book(cut(r.booking || r.web, 600)); return [r.name, r.city, b.p || '-', cut(b.id || b.why, 120)].join(' | '); }))) });
+      }
+      // Share a list with someone's Google address. It waits there until they log in
+      if (at === 'gift') {
+        const s = sidOf(req), o = s && await acc(env, s).read(); if (!o?.who) return J({ error: 'Continue with Google first' }, 401);
+        if (req.method === 'GET') return J({ mail: !!o.mh, l: o.mh ? await at1(env, 'mail|' + o.mh).gifts() : [] });
+        if (env.LIMIT && !(await env.LIMIT.limit({ key: 'g' + o.who })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429);
+        const b = await req.json(); if (!/^[^\s@]{1,64}@[^\s@]+\.[a-z]{2,}$/i.test(b.to || '')) return J({ error: 'That does not look like a Google address' }, 400); if (!/^[\w-]{20,60}$/.test(b.id || '') || !await at1(env, 'shelf|' + b.id).has()) return J({ error: 'Pick the list again' }, 400);
+        await at1(env, 'mail|' + await mailKey(b.to)).gift({ id: b.id, title: cut(b.title, 80), by: cut(b.by, 40), at: Date.now() }); return J({ ok: 1 });
       }
       if (at === 'move' && req.method === 'POST') {
         const t = await req.text(); if (t.length > 6e6) return J({ error: 'The collection is too big to move' }, 413); const b = JSON.parse(t); if (!Array.isArray(b.l) || !b.l.length) return J({ error: 'There is nothing to move' }, 400);
