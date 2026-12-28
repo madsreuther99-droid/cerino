@@ -41,7 +41,9 @@ const sky=(r,ms)=>{const l=live[r.id];if(!l)return null;const near=(o,max)=>{if(
 const a=near(l.sat,36e5);if(a)return{dni:a.dni,src:'satellite'};const b=near(l.fc,36e5);return b?{dni:b.dni,src:'forecast',temp:l.fc.hourly.temperature_2m?.[b.i],wind:l.fc.hourly.wind_speed_10m?.[b.i]}:null};
 const sunny=s=>s.k==='sun'&&(!s.sky||s.sky.dni>120);
 const sunTxt=s=>s.k==='?'?'Sun unknown':s.k==='night'?'After sunset':s.k==='shade'?'Shade':s.sky&&s.sky.dni<=120?'Cloudy':s.sky?'Sun':'Sun if clear';
-const fk=w=>st.w==='now'?'now'+w.date+st.pax+'|'+Math.floor(Date.now()/9e5):w.date+st.pax+w.time,slotsOf=(r,w)=>r.demo?r.slots:live[r.id]?.slots?.key===fk(w)?live[r.id].slots.list:null;
+const fk=w=>st.w==='now'?'now'+w.date+st.pax+'|'+Math.floor(Date.now()/9e5):w.date+st.pax+w.time,ek=w=>w.date+'|'+st.pax+'|'+(mins(w.time)<930?'12:30':'19:00'),srUrl=(i,d,t)=>'https://www.sevenrooms.com/reservations/'+i+'?'+new URLSearchParams({date:d,party_size:st.pax,start_time:t}),slotsOf=(r,w)=>{if(r.demo)return r.slots;const l=live[r.id];if(!l)return null;const e=l.eve;if(e?.key===ek(w))return(e.m??={})[w.time]??=e.all.filter(t=>Math.abs(mins(t)-mins(w.time))<=120).map(time=>({time,link:srUrl(e.i,w.date,time)}));return l.slots?.key===fk(w)?l.slots.list:null};
+// How a place takes bookings is learned once and kept with the place. A new date then only has to ask the few that can answer
+const webOf=r=>safe(r.web||r.booking)||'',sysOf=r=>{const w=webOf(r);return w?r.sys?.w===w&&Date.now()-r.sys.t<18e8?r.sys:null:{k:'nosite'}};
 const nice=w=>new Date(w.date+'T12:00').toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'})+' at '+w.time;
 const status=(r,w)=>{const s=slotsOf(r,w),o=isOpen(r,w);if(s){const n=s.filter(x=>Math.abs(mins(x.time||x)-mins(w.time))<=60);return n.length?['Free '+(n[0].time||n[0]),1]:s.length?['Free earlier or later',0]:['Fully booked',0]}return[o===null?'Not checked':o?'Open':'Closed',0]};
 // Mine egne steder lægges til side, mens man ser en vens
