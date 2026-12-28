@@ -472,7 +472,7 @@ export default {
         const d = sidOf(req), who = d && (await acc(env, d).read())?.who, o = who && await at1(env, 'me|' + who).loadMe(); if (!o) return J({ error: 'Continue with Google' }, 401); if (!DATE.test(q.date) || !TIME.test(q.time)) return J({ error: 'Invalid' }, 400);
         const w = flat(q.where || ''), n = +q.n || 0, A = JSON.parse(o.t).l.filter(r => !w || [r.ar, r.city, r.cc].some(x => flat(x || '') === w)), t0 = Date.now();
         const R = await Promise.all(A.slice(n, n + 40).map(async r => { const s = await at1(env, key(cut(r.name, 120) + ' ' + cut(r.city, 80))).slots({ own: 1, name: cut(r.name, 120), city: cut(r.city, 80), ar: cut(r.ar, 60), cc: cut(r.cc, 2), web: cut(r.web || r.booking, 600), date: q.date, time: q.time, pax: Math.min(20, Math.max(1, +q.pax || 2)) }).catch(() => ({})); return [r.name, s.slots ? s.slots.length ? 'free ' + s.slots.map(x => x.time).join(' ') : 'full' : s.u ? 'check ' + s.u : (s.k || 'unknown') + (q.why ? ' ' + [r.lat, r.lon, r.ap, r.dr, r.lid ? 'shared' : ''].join(' ') : '')]; }));
-        return J({ places: A.length, ms: Date.now() - t0, l: R.map(x => x.join(' | ')) });
+        const im = q.why ? JSON.parse(o.t).img || {} : 0; return J({ places: A.length, ...(im ? { pictures: A.filter(r => im[r.id]?.u).length, websites: A.filter(r => r.web).length, waiting: A.filter(r => !im[r.id]?.u && r.web && !im[r.id]?.w).length } : {}), ms: Date.now() - t0, l: R.map(x => x.join(' | ')) });
       }
       // Share a list with someone's Google address. It waits there until they log in
       if (at === 'gift') {
