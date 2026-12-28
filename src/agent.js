@@ -17,10 +17,10 @@ const DO = ([id, how, val]) => { const e = document.querySelector('[data-cz="' +
   for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) e.dispatchEvent(new (t.startsWith('p') ? PointerEvent : MouseEvent)(t, { bubbles: true, cancelable: true, view: window })); e.click(); return true; };
 const host = u => { try { return new URL(u).hostname; } catch { return ''; } }, wait = ms => new Promise(r => setTimeout(r, ms)), clock = t => { const m = String(t).match(/\b([01]?\d|2[0-3])[:.h]([0-5]\d)\s*(am|pm)?/i) || String(t).match(/\b(1[0-2]|[1-9])()\s*(am|pm)\b/i); if (!m) return ''; let h = +m[1]; if (/pm/i.test(m[3] || '') && h < 12) h += 12; if (/am/i.test(m[3] || '') && h === 12) h = 0; return String(h).padStart(2, '0') + ':' + (m[2] || '00'); };
 const HOW = `You operate a restaurant booking page to find out which times are free. You never book.
-Answer with ONE JSON object and nothing else:
-{"do":"click","id":"0_12"} press something: a "book a table" button, the number of guests, the month arrow, the day, "search" or "next"
-{"do":"select","id":"0_3","value":"2"} choose in a dropdown (select)
-{"do":"type","id":"0_4","value":"2027-01-08"} only for date fields or number of guests
+ID is the code at the start of a line under THINGS YOU CAN USE, copied exactly. Answer with ONE JSON object and nothing else:
+{"do":"click","id":"ID"} press something: a "book a table" button, the number of guests, the month arrow, the day, "search" or "next"
+{"do":"select","id":"ID","value":"2"} choose in a dropdown (select)
+{"do":"type","id":"ID","value":"2027-01-08"} only for date fields or number of guests
 {"do":"done","date":"the date as the page writes it","times":["18:30","19:00"]} when the page shows the free times for the right date and guests
 {"do":"done","date":"the date as the page writes it","times":[]} when the page says that day is full or closed
 {"do":"stop"} when the page has no online booking or asks for something else
@@ -30,7 +30,7 @@ export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = 
   if (NOGO.test(host(url))) return { k: 'no' };
   const r = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 14000 }); if (r && [401, 403, 429].includes(r.status())) return { k: 'no' };
   // Many booking pages build themselves after they open, so it waits until there is something to press
-  for (let i = 0; i < 9; i++) { await wait(i ? 700 : 1200); let n = 0; for (const f of page.frames().slice(0, 8)) n += await f.evaluate(() => [...document.querySelectorAll('button,select,input,[role=button],[role=gridcell],[data-date]')].filter(e => e.getBoundingClientRect().height > 3).length).catch(() => 0); if (n > 3) break; }
+  for (let i = 0; i < 9; i++) { await wait(i ? 700 : 1200); let n = 0; for (const f of page.frames().slice(0, 8)) n += await f.evaluate(() => [...document.querySelectorAll('button,select,input,[role=button],[role=gridcell],[data-date]')].filter(e => e.getBoundingClientRect().height > 3).length).catch(() => 0); const busy = await page.evaluate(() => /^\s*(loading|laster|indlæser|cargando|chargement|caricamento|laddar)\b/im.test(document.body?.innerText?.slice(-400) || '')).catch(() => false); if (n > 3 && !busy) break; }
   let last = '', gave = 0; const tried = new Map;
   for (let step = 0; step < 9 && Date.now() < end; step++) {
     const F = page.frames().slice(0, 8), S = []; for (let i = 0; i < F.length; i++) { const h = host(F[i].url()); if (h && NOGO.test(h) && !/google|facebook|instagram/i.test(h)) { const big = i ? await F[i].evaluate(() => innerHeight > 150 && innerWidth > 200).catch(() => false) : true; if (big) return { k: 'no' }; continue; } const s = await F[i].evaluate(SCAN, i).catch(() => null); if (s) S.push([F[i], s]); }
@@ -49,7 +49,7 @@ export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = 
       const open = new Set(all.filter(o => !o.off).flatMap(o => [o.t, ...(o.o || [])]).map(clock).filter(Boolean)), times = [...new Set((a.times || []).map(clock).filter(t => open.has(t)))].sort();
       if (times.length && okDay) return { k: 'ok', times }; if (!(a.times || []).length && (okDay || all.some(o => o.off && (o.d?.startsWith(date) || o.t === String(day))))) return { k: 'ok', times: [] };
       done.push('said done, but the date or the times were not on the page'); continue; }
-    const o = byId(a.id); if (!o) { done.push('chose something that is not there'); continue; } if (NEVER.test(o.t)) return { k: 'none' };
+    const o = byId(a.id); if (!o) { done.push('used the id ' + a.id + ', which is not on the page'); if (!all.length) await wait(1500); continue; } if (NEVER.test(o.t)) return { k: 'none' };
     if (a.do === 'type' && (!/date|number|text|tel/.test(o.k) || /mail|name|phone|tel|comment|message/i.test((o.n || '') + o.t) || !/^[\d\s./-]{1,12}$/.test(String(a.value || '')))) { done.push('may not write there'); continue; }
     if (a.do === 'click' && o.k === '' && clock(o.t) && o.t.length < 9) { done.push('a time was visible, times must be read and not pressed'); continue; }
     if (same) tried.set(o.t + o.n, 9); tried.set(o.t + o.n, (tried.get(o.t + o.n) || 0) + (/next|>|›|→|\+|\b(neste|næste|nästa|suivant|siguiente|avanti)\b/i.test(o.t) ? .3 : 1)); const ok = await o.f.evaluate(DO, [o.id, a.do, a.value ?? '']).catch(() => true); done.push(`${a.do} "${o.t || o.n || ''}"${a.value ? ' = ' + a.value : ''}${ok ? '' : ' failed'}`); await wait(1300);
