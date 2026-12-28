@@ -72,6 +72,8 @@ export class Place extends DurableObject {
   // One Google account, one collection. It is kept under a scrambled account number, so the same places are there on every device
   async saveMe(t, since) { const m = (await this.ctx.storage.get('mat')) || 0; if (m > since) return 0; const now = Math.max(Date.now(), m + 1); await this.ctx.storage.put('mat', now); const old = (await this.ctx.storage.get('mn')) || 0, n = Math.ceil(t.length / 4e5); for (let i = 0; i < n; i++) await this.ctx.storage.put('m' + i, t.slice(i * 4e5, (i + 1) * 4e5)); await this.ctx.storage.put('mn', n); for (let i = n; i < old; i++) await this.ctx.storage.delete('m' + i); return now; }
   async loadMe() { const n = await this.ctx.storage.get('mn'); if (!n) return null; let t = ''; for (let i = 0; i < n; i++) t += await this.ctx.storage.get('m' + i); return { t, at: (await this.ctx.storage.get('mat')) || 1 }; }
+  // An export that Google is still packing belongs to the account, so it is not lost when the page is closed
+  async job(o) { if (o === undefined) { const j = await this.ctx.storage.get('job'); return j && Date.now() - j.last < 33e5 ? j : null; } if (o) await this.ctx.storage.put('job', o); else await this.ctx.storage.delete('job'); }
   async dropMe() { await this.ctx.storage.deleteAll(); }
   async packed(set) { if (set) await this.ctx.storage.put('lp', set); return (await this.ctx.storage.get('lp')) || 0; }
   // Google gives 1,000 pictures a month for free. This stops before that, so they never cost anything
@@ -167,13 +169,13 @@ if (!h.get('access_token')) location.replace(no); else if (w) fetch('/api/google
     const b = await req.json(); if (!sid || b.state !== sid + '.w' || !/^[\w.~+/=-]{20,3000}$/.test(b.token || '')) return J({ error: 'Continue with Google again' }, 401);
     const i = await (await fetch((base || 'https://oauth2.googleapis.com') + '/tokeninfo?access_token=' + encodeURIComponent(b.token))).json().catch(() => ({})); if (i.aud !== env.GOOGLE_CLIENT_ID) return J({ error: 'Continue with Google again' }, 401); // only a token made for Cerino counts
     let sub = i.sub; if (!sub) sub = (await (await fetch(base ? base + '/userinfo' : 'https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: 'Bearer ' + b.token } })).json().catch(() => ({}))).sub; if (!/^\w{3,60}$/.test(sub || '')) return J({ error: 'Continue with Google again' }, 401);
-    const who = b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('cerino|' + sub))).replace(/\W/g, '').slice(0, 40); await acc(env, sid).put({ who }); return J({ ok: 1 });
+    const who = b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('cerino|' + sub))).replace(/\W/g, '').slice(0, 40); const jb = await at1(env, 'me|' + who).job(); await acc(env, sid).put({ who, ...(jb || {}) }); return J({ ok: 1 });
   }
   if (at === 'google/token' && open && req.method === 'POST') {
     const b = await req.json(); if (!sid || cut(b.state, 60).replace(/\.q$/, '') !== sid || !/^[\w.~+/=-]{20,3000}$/.test(b.token || '')) return J({ error: 'Continue with Google again' }, 401);
     const j = await pack(b.token); if (!j.archiveJobId) { console.log('google', j.error?.status, j.error?.message); return J({ error: 'Google did not start the export' }, j.error?.code === 429 || /EXHAUSTED|ALREADY|PRECONDITION/.test(j.error?.status || '') ? 429 : 502); }
     const w = (await acc(env, sid).read())?.who; if (w) await at1(env, 'me|' + w).packed(Date.now());
-    await acc(env, sid).put({ token: b.token, refresh: null, timed: j.accessType === 'ACCESS_TYPE_TIME_BASED', job: j.archiveJobId, last: Date.now() }); return J({ ok: 1 });
+    const jb = { token: b.token, refresh: null, timed: j.accessType === 'ACCESS_TYPE_TIME_BASED', job: j.archiveJobId, last: Date.now() }; await acc(env, sid).put(jb); if (w) await at1(env, 'me|' + w).job(jb); return J({ ok: 1 });
   }
   if (at === 'google/callback') {
     if (!sid || u.searchParams.get('state') !== sid || !u.searchParams.get('code')) return go('/#google-nej', '');
@@ -195,7 +197,7 @@ if (!h.get('access_token')) location.replace(no); else if (w) fetch('/api/google
     if (j.state === 'IN_PROGRESS') return J({ state: 'waiting' });
     if (j.state !== 'COMPLETE' || !j.urls?.length) { await box.put({ job: null }); return J({ error: 'Google could not pack your places. Try again.' }, 502); }
     const z = await fetch(j.urls[0]); if (!z.ok) return J({ error: 'The file from Google could not be fetched' }, 502);
-    const body = await z.arrayBuffer(); await box.put({ job: null, token: o.timed ? o.token : null });
+    const body = await z.arrayBuffer(); await box.put({ job: null, token: o.timed ? o.token : null }); if (o.who) await at1(env, 'me|' + o.who).job(null);
     if (!o.refresh && !o.timed) await fetch((base || 'https://oauth2.googleapis.com') + '/revoke', { method: 'POST', body: new URLSearchParams({ token: o.token }) }).catch(() => {});
     return new Response(body, { headers: { 'content-type': 'application/zip', 'cache-control': 'no-store' } });
   }
