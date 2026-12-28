@@ -2,6 +2,7 @@
   "name": "cerino",
   "main": "src/worker.js",
   "compatibility_date": "2026-09-01",
+  "vars": { "GOOGLE_CLIENT_ID": "814855813970-v4ndv0i6j2u2kha123ddjamengl5d712.apps.googleusercontent.com" },
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
   "durable_objects": { "bindings": [
     { "name": "PLAN", "class_name": "Plan" }, { "name": "WATCH", "class_name": "Watch" }, { "name": "IMPORT", "class_name": "Import" },
