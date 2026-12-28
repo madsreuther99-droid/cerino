@@ -40,9 +40,9 @@ const FREE = {
 const bookUrl = (b, o) => b.p === 'sevenrooms' ? `https://www.sevenrooms.com/reservations/${b.id}?` + new URLSearchParams({ date: o.date, party_size: o.pax, start_time: o.time }) : b.p === 'zenchef' ? 'https://bookings.zenchef.com/results?' + new URLSearchParams({ rid: b.id, pax: o.pax, day: o.date }) : /^https:/.test(b.id || '') ? b.id : '';
 const siteFree = async (env, o) => { let web = /^https:\/\//.test(o.web || '') ? cut(o.web, 600) : ''; if (!web && o.name && o.city) web = (await at1(env, 'guess2|' + flat(o.name) + '|' + flat(o.city)).guess(cut(o.name, 120), cut(o.city, 80), cut(o.cc, 2)))?.site; if (!web) return null;
   const b = await at1(env, 'book|' + web).book(web); if (!FREE[b.p]) return { p: b.p || '', web };
-  const t = [...new Set(await FREE[b.p](env, b.id, o))].filter(x => /^\d\d:\d\d$/.test(x) && Math.abs(mm(x) - mm(o.time)) <= 120).sort(); return { p: b.p, web, slots: t.map(time => ({ time, link: bookUrl(b, { ...o, time }) })) }; };
+  let F; try { F = await FREE[b.p](env, b.id, o); } catch (e) { return { p: b.p, web, err: cut(e.message, 80) }; } const t = [...new Set(F)].filter(x => /^\d\d:\d\d$/.test(x) && Math.abs(mm(x) - mm(o.time)) <= 120).sort(); return { p: b.p, web, slots: t.map(time => ({ time, link: bookUrl(b, { ...o, time }) })) }; };
 const slots = async (env, o) => {
-  const own = await siteFree(env, o).catch(e => ({ p: '', err: cut(e.message, 80) })); if (own?.slots || o.own || !env.SERPAPI_KEY) return { place: null, slots: own?.slots || null, p: own?.p || '', ...(own?.web && !o.web ? { web: own.web } : {}) };
+  const own = await siteFree(env, o).catch(e => ({ p: '', err: cut(e.message, 80) })); if (own?.slots || o.own || !env.SERPAPI_KEY) return { place: null, slots: own?.slots || null, p: own?.p || '', ...(own?.err ? { err: own.err } : {}), ...(own?.web && !o.web ? { web: own.web } : {}) };
   let place = null, token = o.token;
   if (!token) { place = await find(env, o.q); token = place?.token; }
   if (!token) return { place, slots: null };
