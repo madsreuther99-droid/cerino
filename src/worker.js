@@ -1,4 +1,5 @@
 // The small server behind Cerino. Runs on Cloudflare Workers. Guests need no account.
+import { tileAt, around, houses as skyHouses } from './sun.js';
 import { DurableObject } from 'cloudflare:workers';
 import TOWNS from './towns.js';
 import '../public/prompts.js';
@@ -70,11 +71,16 @@ const nk = s => flat(s).replace(/\s*[|/(–•].*$/, '').replace(/&/g, ' and ').
 const same = (a, b) => a === b ? 1 : a.length > 3 && b.length > 3 && Math.min(a.length, b.length) / Math.max(a.length, b.length) > .35 && (a.startsWith(b) || b.startsWith(a) || a.length > 7 && b.includes(a) || b.length > 7 && a.includes(b)) ? .8 : 0;
 let CONF = null; const SETUP = '308014b323da2f3b88b30409f0e3d92f1e33cdd15e87d493eb95263889fa0426'; // only a fingerprint of the one-time setup code
 const KEEP = { critics: 30, team: 14, look: 14 }; // days
+let tilesAt = 0, tilesIs = ''; const tilesUrl = async () => { if (!tilesIs || Date.now() - tilesAt > 36e5) { const j = await fetch('https://tiles.openfreemap.org/planet', { signal: AbortSignal.timeout(8000) }).then(r => r.json()); if (!/^https:\/\/tiles\.openfreemap\.org\//.test(j.tiles?.[0] || '')) throw Error('No tiles'); tilesIs = j.tiles[0]; tilesAt = Date.now(); } return tilesIs; };
 export class Place extends DurableObject {
   constructor(c, e) { super(c, e); this.fly = new Map(); }
   // Many people asking at once share one request
   once(k, f) { if (!this.fly.has(k)) this.fly.set(k, f().finally(() => this.fly.delete(k))); return this.fly.get(k); }
   async kept(k, ms, f) { const o = await this.ctx.storage.get(k); if (o && Date.now() < o.end) return o.v; return this.once(k, async () => { const v = await f(), life = typeof ms === 'function' ? ms(v) : ms; await this.ctx.storage.put(k, { v, end: Date.now() + life }); return v; }); }
+  async skyline(k, L, url) { const [tx, ty] = k.split('/').map(Number), key = p => 'hz:' + p[0].toFixed(4) + ',' + p[1].toFixed(4), out = await Promise.all(L.map(p => this.ctx.storage.get(key(p)))); if (out.every(x => x !== undefined)) return out;
+    const need = new Set([tx + '/' + ty]); L.forEach((p, i) => { if (out[i] !== undefined) return; const [x, y] = tileAt(p[0], p[1]), a = x - tx, b = y - ty, X = a < .15 ? -1 : a > .85 ? 1 : 0, Y = b < .15 ? -1 : b > .85 ? 1 : 0; if (X) need.add((tx + X) + '/' + ty); if (Y) need.add(tx + '/' + (ty + Y)); if (X && Y) need.add((tx + X) + '/' + (ty + Y)); });
+    const T = (await Promise.all([...need].map(async n => { const [x, y] = n.split('/').map(Number), r = await fetch(url.replace('{z}', 14).replace('{x}', x).replace('{y}', y), { signal: AbortSignal.timeout(9000) }); if (!r.ok && r.status !== 404) throw Error('Tile ' + r.status); return [x, y, r.ok ? skyHouses(await r.arrayBuffer()) : []]; })));
+    for (let i = 0; i < L.length; i++) if (out[i] === undefined) { out[i] = around(T, L[i][0], L[i][1]) || ''; await this.ctx.storage.put(key(L[i]), out[i]); } return out; }
   async know(kind, r) {
     return this.kept('k:' + kind, v => (Object.values(v).some(x => Array.isArray(x) ? x.length : x) ? KEEP[kind] : 2) * 864e5, async () => {
       let m = [{ role: 'user', content: globalThis.PROMPTS[kind](r) }];
@@ -455,6 +461,8 @@ export default {
       if (at === 'cover' && req.method === 'POST') { const name = cut(q.name, 120), city = cut(q.city, 80), by = req.headers.get('x-secret') || ''; if (!name.trim() || !city.trim() || !/^[\w-]{16,60}$/.test(by)) return J({ error: 'Invalid' }, 400); const b = new Uint8Array(await req.arrayBuffer()); if (b.length < 2000 || b.length > 120000 || b[0] !== 255 || b[1] !== 216) return J({ error: 'That is not a small JPEG' }, 400);
         const k = coverKey(name, city); return await at1(env, k).cover(b, by) ? J({ url: u.origin + '/api/cover?k=' + encodeURIComponent(k.slice(6)) }) : J({ error: 'This place already has a shared cover' }, 409); }
       if (at === 'cover/report' && req.method === 'POST') { const h = b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('r' + (req.headers.get('cf-connecting-ip') || 'x')))).slice(0, 16); await at1(env, 'cover|' + cut(q.k, 250)).report(h); return J({ ok: 1 }); }
+      // The skyline around each place, so the phone knows when the sun reaches the street outside
+      if (at === 'sun' && req.method === 'POST') { const b = await req.json(); if (!Array.isArray(b.l) || b.l.length > 40) return J({ error: 'Invalid' }, 400); const G = new Map, out = b.l.map(() => null); b.l.forEach((x, i) => { if (!(Math.abs(x?.[0]) <= 84) || !(Math.abs(x?.[1]) <= 180)) return; const k = tileAt(x[0], x[1]).map(Math.floor).join('/'); G.get(k)?.push(i) || G.set(k, [i]); }); const url = await tilesUrl(); await Promise.all([...G].slice(0, 12).map(async ([k, I]) => { const r = await at1(env, 'sun|' + k).skyline(k, I.map(i => [b.l[i][0], b.l[i][1]]), url).catch(() => null); I.forEach((i, n) => { out[i] = r?.[n] ?? null; }); })); if (out.every(x => x === null) && out.length) return J({ error: 'Busy' }, 503); return J({ l: out }); }
       if (at === 'where' && req.method === 'POST') { const b = await req.json(); if (!Array.isArray(b.l) || b.l.length > 6000) return J({ error: 'Invalid' }, 400); return J({ l: b.l.map(x => Number.isFinite(x?.[0]) && Number.isFinite(x?.[1]) ? [...(town(x[0], x[1]) || ['', '']), area(x[0], x[1])] : null) }); }
       if (at === 'imgs' && req.method === 'POST') { const b = await req.json(); if (!Array.isArray(b.l) || b.l.length > 20) return J({ error: 'Invalid' }, 400); return J({ l: await Promise.all(b.l.map(async x => { try { const r = await imgs({ ...env, GOOGLE_PLACES_KEY: '' }, { n: 1, o: u.origin, site: cut(x?.site, 600), name: cut(x?.name, 120), city: cut(x?.city, 80), cc: cut(x?.cc, 2) }); return { ...(r.l[0] || {}), ...(r.site ? { site: r.site } : {}) }; } catch { return null; } })) }); }
       if (at === 'img') return J(await imgs(env, { ...q, o: u.origin }));
