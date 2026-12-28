@@ -243,7 +243,7 @@ const imgs = async (env, q) => {
     const lat = +q.lat, lon = +q.lon;
     if (!pid) pid = (await gp(env, 'places:searchText', 'places.id', { textQuery: cut(q.q, 200), pageSize: 1, ...(q.lat && Number.isFinite(lat) && Number.isFinite(lon) ? { locationBias: { circle: { center: { latitude: lat, longitude: lon }, radius: 300 } } } : {}) })).places?.[0]?.id || null;
     const P = pid ? (await gp(env, 'places/' + pid, 'id,photos')).photos || [] : [];
-    for (const p of P.slice(0, n - out.length)) { if (!await at1(env, 'gphotos|' + new Date(Date.now() - 288e5).toISOString().slice(0, 7)).spend(+env.PHOTO_CAP || 950)) break; const j = await gp(env, p.name + '/media?maxWidthPx=640&skipHttpRedirect=true'), a = p.authorAttributions?.[0]; if (/^https:/.test(j.photoUri || '')) out.push({ url: j.photoUri, g: 1, by: cut(a?.displayName, 60), at: /^(https:)?\/\//.test(a?.uri || '') ? a.uri.replace(/^\/\//, 'https://') : '' }); }
+    for (const p of P.slice(0, Math.min(+env.PHOTO_EACH || 2, n - out.length))) { if (!await at1(env, 'gphotos|' + new Date(Date.now() - 288e5).toISOString().slice(0, 7)).spend(+env.PHOTO_CAP || 950)) break; const j = await gp(env, p.name + '/media?maxWidthPx=640&skipHttpRedirect=true'), a = p.authorAttributions?.[0]; if (/^https:/.test(j.photoUri || '')) out.push({ url: j.photoUri, g: 1, by: cut(a?.displayName, 60), at: /^(https:)?\/\//.test(a?.uri || '') ? a.uri.replace(/^\/\//, 'https://') : '' }); }
   } catch (e) { console.log('photo', e.message); }
   if (!out.length && q.name && q.o) { const k = coverKey(q.name, q.city); if (await at1(env, k).hasCover()) out.push({ url: q.o + '/api/cover?k=' + encodeURIComponent(k.slice(6)), s: 3, by: 'Guest photo', at: '' }); }
   return { pid, l: out, ...(site ? { site } : {}) };

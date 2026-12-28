@@ -22,7 +22,7 @@ const mock = http.createServer(async (q, s) => {
   if (u.pathname.startsWith('/push/')) { pushed.push([u.pathname, q.headers.authorization]); s.statusCode = 201; return s.end(); }
   s.statusCode = 404; s.end();
 }).listen(8799);
-const B = 'http://127.0.0.1:8798', v = { OWNER_KEY: 'k', SERPAPI_KEY: 's', ANTHROPIC_API_KEY: 'a', GOOGLE_CLIENT_ID: 'g', GOOGLE_CLIENT_SECRET: 'h', SERP_BASE: 'http://127.0.0.1:8799', AI_BASE: 'http://127.0.0.1:8799', PUSH_BASE: 'http://127.0.0.1:8799', GOOGLE_BASE: 'http://127.0.0.1:8799', GOOGLE_PLACES_KEY: 'p', PLACES_BASE: 'http://127.0.0.1:8799', SITE_BASE: 'http://127.0.0.1:8799/site', LIST_BASE: 'http://127.0.0.1:8799', CHEF_FAST: '5000' };
+const B = 'http://127.0.0.1:8798', v = { OWNER_KEY: 'k', PHOTO_EACH: '5', SERPAPI_KEY: 's', ANTHROPIC_API_KEY: 'a', GOOGLE_CLIENT_ID: 'g', GOOGLE_CLIENT_SECRET: 'h', SERP_BASE: 'http://127.0.0.1:8799', AI_BASE: 'http://127.0.0.1:8799', PUSH_BASE: 'http://127.0.0.1:8799', GOOGLE_BASE: 'http://127.0.0.1:8799', GOOGLE_PLACES_KEY: 'p', PLACES_BASE: 'http://127.0.0.1:8799', SITE_BASE: 'http://127.0.0.1:8799/site', LIST_BASE: 'http://127.0.0.1:8799', CHEF_FAST: '5000' };
 const w = spawn('npx', ['wrangler', 'dev', '--port', '8798', '--ip', '127.0.0.1', ...Object.entries(v).flatMap(([a, b]) => ['--var', a + ':' + b])], { detached: true, env: { ...process.env, CI: '1', WRANGLER_SEND_METRICS: 'false' } }); let log = ''; w.stdout.on('data', d => log += d); w.stderr.on('data', d => log += d);
 const S = c => c.repeat(40), A = 'a'.repeat(20), C = 'c'.repeat(20), D = 'd'.repeat(20);
 const pf = async (p, m, b, sec) => { const r = await fetch(B + '/api/profile/' + p, { method: m, headers: { 'x-secret': sec || '' }, body: b && JSON.stringify(b) }); return [r.status, await r.json()]; };
