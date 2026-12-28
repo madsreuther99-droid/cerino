@@ -73,11 +73,11 @@ export class Place extends DurableObject {
       throw new Error('The agent took too long. Try again.');
     });
   }
-  async book(site) { return this.kept('book4', v => v.p ? 6048e5 : 1728e5, () => bookOf(this.env, site).catch(e => ({ p: '', k: 'unread', why: cut(e.message, 60) }))); }
+  async book(site) { return this.kept('book5', v => v.p ? 6048e5 : 1728e5, () => bookOf(this.env, site).catch(e => ({ p: '', k: 'unread', why: cut(e.message, 60) }))); }
   // What guests saw themselves on a booking page that machines cannot read. It helps everyone for a short while
   async saw(o) { await this.ctx.storage.put('t:' + o.date + ' ' + o.pax, { ok: o.ok, time: o.time, at: Date.now() }); }
   async slots(o) { await this.ctx.storage.setAlarm(Date.now() + 9e5); const t = await this.ctx.storage.get('t:' + o.date + ' ' + o.pax), r = await this.look(o); return !r.slots && t && Date.now() - t.at < 18e5 && Math.abs(mm(t.time) - mm(o.time)) <= 90 ? { ...r, seen: t } : r; }
-  async look(o) { return this.kept(`s3:${o.own || ''}${o.date} ${o.time} ${o.pax}`, 18e4, () => slots(this.env, o)); }
+  async look(o) { return this.kept(`s4:${o.own || ''}${o.date} ${o.time} ${o.pax}`, 18e4, () => slots(this.env, o)); }
   // A shared list, kept so that one person's visit to Google serves everyone who follows it
   async shelve(o) { const old = await this.rawShelf(); if (old && old.l.length > 9) { const h = new Set(o.l.map(x => x.name)); if (old.l.filter(x => h.has(x.name)).length < old.l.length * .5) return false; }
     for (const r of o.l) if (r.lat != null) { const t = town(r.lat, r.lon); if (t) { r.city ||= t[0]; r.cc = t[1]; } }
@@ -288,12 +288,12 @@ const CITYID = /(london|paris|madrid|berlin|hamburg|munich|munchen|milano?|roma|
 const mine = (b, name, city) => { if (b.p !== 'sevenrooms' && b.p !== 'zenchef') return b; const I = b.ids?.length ? b.ids : [String(b.id).toLowerCase()], z = s => flat(s).replace(/[^a-z0-9]/g, ''), n = z(name), k = z(flat(name).replace(/\b(the|restaurant|ristorante|trattoria|bar|cafe|bistro)\b/g, '')), c = z(city), H = I.filter(i => { const j = i.replace(/[^a-z0-9]/g, ''); return k.length > 2 && j.includes(k) || j.length > 3 && n.includes(j); }), at = i => { const m = i.replace(/[^a-z0-9]/g, '').replace(k.length > 2 ? k : '\n', '').match(CITYID)?.[0]; return !m || !c || c.includes(m) || TOWN.some(T => T.some(t => m.startsWith(t)) && T.some(t => c.includes(t))); };
   if (I.length < 2) return at(I[0]) ? b : { p: 'own', id: '' };
   const one = H.length === 1 ? H[0] : H.find(i => [n, k, n + c, k + c].includes(i.replace(/[^a-z0-9]/g, ''))); return one && at(one) ? { ...b, id: one, u: '' } : { p: 'own', id: '' }; };
-const bookOf = async (env, site) => { const p = await page(env, site, 7000, 3e6); if (!p) return { p: '', k: 'unread' }; const all = (b, t) => b && FREE[b.p] ? { ...b, ids: idsIn(t, b.p) } : b; let b = all(bookIn(p.t), p.t); if (b) return b; const S = new Set, X = new Set;
+const bookOf = async (env, site) => { const p = await page(env, site, 7000, 3e6); if (!p) return { p: '', k: 'unread' }; const all = (b, t) => b && FREE[b.p] ? { ...b, ids: idsIn(t, b.p) } : b; let b = all(bookIn(p.t), p.t); if (b) return b; const S = new Set, X = new Set, OKP = new Set;
   for (const m of p.t.matchAll(/<a\b[^>]*?href=["']([^"'#]+)["'][^>]*>([\s\S]{0,120}?)<\/a>/gi)) { if (!BOOKW.test(m[1] + ' ' + m[2].replace(/<[^>]*>/g, ''))) continue; try { const u = new URL(m[1].replace(/&amp;/g, '&'), p.u.href); if (!/^https?:$/.test(u.protocol)) continue; if (host2(u.hostname) === host2(p.u.hostname)) S.add(u.href.replace(/^http:/, 'https:')); else X.add(u.href); } catch {} }
-  for (const h of [...S].filter(h => h !== p.u.href).slice(0, 4)) { const y = await page(env, h, 5000, 3e6).catch(() => null); b = y && all(bookIn(y.t), y.t); if (b) return b; }
+  for (const h of [...S].filter(h => h !== p.u.href).slice(0, 4)) { const y = await page(env, h, 5000, 3e6).catch(() => null); if (y) OKP.add(h); b = y && all(bookIn(y.t), y.t); if (b) return b; }
   const o = [...X].find(h => !/facebook|instagram|google|tripadvisor|booking\.com|linktr\.ee|book-?of-?ra|casino/.test(h)); if (o) return { p: 'other', id: cut(o, 300) };
   // Their own booking form, or a button that only a browser can open. A page is only called without booking when it can be read and never mentions it
-  const own = [...S].find(h => h !== p.u.href && /reserv|r%C3%A9serv|prenot|book(?!s|let)|boka|bestil|varaa|buch|bord|table/i.test(new URL(h).pathname)); if (own) return { p: 'own', id: cut(own, 300) };
+  const own = [...OKP].find(h => h !== p.u.href && /reserv|r%C3%A9serv|prenot|book(?!s|let)|boka|bestil|varaa|buch|bord|table/i.test(new URL(h).pathname)); if (own) return { p: 'own', id: cut(own, 300) };
   const tx = p.t.replace(/<style[\s\S]*?<\/style>/gi, ''); if (BOOKT.test(tx)) return { p: 'own', id: p.u.href };
   return { p: '', k: (p.t.match(/<a\b/gi) || []).length < 4 ? 'unread' : 'none' }; };
 const coverKey = (n, c) => 'cover|' + flat(n).replace(/[^a-z0-9]+/g, ' ').trim() + '|' + flat(c).replace(/[^a-z0-9]+/g, ' ').trim();
@@ -450,6 +450,13 @@ export default {
       if (at === 'books') {
         const d = sidOf(req), who = d && (await acc(env, d).read())?.who, o = who && await at1(env, 'me|' + who).loadMe(); if (!o) return J({ error: 'Continue with Google' }, 401);
         const L = JSON.parse(o.t).l, W = L.filter(r => /^https:/.test(r.web || r.booking || '')), n = +q.n || 0; return J({ all: L.length, web: W.length, l: (await Promise.all(W.slice(n, n + 40).map(async r => { const b = await at1(env, 'book|' + cut(r.booking || r.web, 600)).book(cut(r.booking || r.web, 600)); return [r.name, r.city, b.p || '-', cut(b.id || b.why, 120)].join(' | '); }))) });
+      }
+      // Free tables among your own places as plain text, for shortcuts and assistants: /api/free?where=London&date=2027-01-05&time=19:00&pax=2
+      if (at === 'free') {
+        const d = sidOf(req), who = d && (await acc(env, d).read())?.who, o = who && await at1(env, 'me|' + who).loadMe(); if (!o) return J({ error: 'Continue with Google' }, 401); if (!DATE.test(q.date) || !TIME.test(q.time)) return J({ error: 'Invalid' }, 400);
+        const w = flat(q.where || ''), n = +q.n || 0, A = JSON.parse(o.t).l.filter(r => !w || [r.ar, r.city, r.cc].some(x => flat(x || '') === w)), t0 = Date.now();
+        const R = await Promise.all(A.slice(n, n + 40).map(async r => { const s = await at1(env, key(cut(r.name, 120) + ' ' + cut(r.city, 80))).slots({ own: 1, name: cut(r.name, 120), city: cut(r.city, 80), ar: cut(r.ar, 60), cc: cut(r.cc, 2), web: cut(r.web || r.booking, 600), date: q.date, time: q.time, pax: Math.min(20, Math.max(1, +q.pax || 2)) }).catch(() => ({})); return [r.name, s.slots ? s.slots.length ? 'free ' + s.slots.map(x => x.time).join(' ') : 'full' : s.u ? 'check ' + s.u : s.k || 'unknown']; }));
+        return J({ places: A.length, ms: Date.now() - t0, l: R.map(x => x.join(' | ')) });
       }
       // Share a list with someone's Google address. It waits there until they log in
       if (at === 'gift') {
