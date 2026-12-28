@@ -63,15 +63,3 @@ Google setup: create a project, enable the Data Portability API, add the scope `
 - Verify a professional with `PUT /api/top/CODE` and your owner key.
 
 MIT licence.
-
-## Keys
-
-The server runs without any keys. Add these later as secrets on the server, or in `.dev.vars` on your own machine.
-
-| Key | What it turns on |
-|---|---|
-| `SERPAPI_KEY` | Free tables, hours and photos from Google Maps |
-| `ANTHROPIC_API_KEY` | The agent, critics, chefs and tours |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Continue with Google |
-| `GOOGLE_PLACES_KEY` | Photos straight from Google Maps |
-| `OWNER_KEY` | Your own long code, for verifying professionals |
