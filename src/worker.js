@@ -38,11 +38,11 @@ const FREE = {
   zenchef: async (env, id, o) => { const j = await getJ(env, 'https://bookings-middleware.zenchef.com/getAvailabilities?' + new URLSearchParams({ restaurantId: id, date_begin: o.date, date_end: o.date })); if (!Array.isArray(j)) throw new Error('No answer'); const now = new Date(Date.now() + 36e5).toISOString().slice(0, 19).replace('T', ' ');
     return j.filter(d => d.date === o.date).flatMap(d => d.shifts || []).filter(s => !s.closed && !s.marked_as_full).flatMap(s => s.shift_slots || []).filter(t => !t.closed && !t.marked_as_full && t.possible_guests?.includes(o.pax) && !(t.bookable_to < now)).map(t => t.name); } };
 const bookUrl = (b, o) => b.p === 'sevenrooms' ? `https://www.sevenrooms.com/reservations/${b.id}?` + new URLSearchParams({ date: o.date, party_size: o.pax, start_time: o.time }) : b.p === 'zenchef' ? 'https://bookings.zenchef.com/results?' + new URLSearchParams({ rid: b.id, pax: o.pax, day: o.date }) : /^https:/.test(b.u || b.id || '') ? b.u || b.id : b.p ? o.web2 || '' : '';
-const siteFree = async (env, o) => { let web = /^https:\/\//.test(o.web || '') ? cut(o.web, 600) : ''; if (!web && o.name && o.city) web = (await at1(env, 'guess2|' + flat(o.name) + '|' + flat(o.city)).guess(cut(o.name, 120), cut(o.city, 80), cut(o.cc, 2)))?.site; if (!web) return null;
-  const b = await at1(env, 'book|' + web).book(web); if (!FREE[b.p]) return { p: b.p || '', web, u: bookUrl(b, { ...o, web2: web }) };
+const siteFree = async (env, o) => { let web = /^https:\/\//.test(o.web || '') ? cut(o.web, 600) : ''; if (!web && o.name && o.city) web = (await at1(env, 'guess2|' + flat(o.name) + '|' + flat(o.city)).guess(cut(o.name, 120), cut(o.city, 80), cut(o.cc, 2)))?.site; if (!web) return { p: '', k: 'nosite' };
+  const b = await at1(env, 'book|' + web).book(web); if (!FREE[b.p]) return { p: b.p || '', k: b.k || '', web, u: bookUrl(b, { ...o, web2: web }) };
   let F; try { F = await FREE[b.p](env, b.id, o); } catch (e) { return { p: b.p, web, u: bookUrl(b, o), err: cut(e.message, 80) }; } const t = [...new Set(F)].filter(x => /^\d\d:\d\d$/.test(x) && Math.abs(mm(x) - mm(o.time)) <= 120).sort(); return { p: b.p, web, slots: t.map(time => ({ time, link: bookUrl(b, { ...o, time }) })) }; };
 const slots = async (env, o) => {
-  const own = await siteFree(env, o).catch(e => ({ p: '', err: cut(e.message, 80) })); if (own?.slots || o.own || !env.SERPAPI_KEY) return { place: null, slots: own?.slots || null, p: own?.p || '', ...(own?.err ? { err: own.err } : {}), ...(own?.u ? { u: own.u } : {}), ...(own?.web && !o.web ? { web: own.web } : {}) };
+  const own = await siteFree(env, o).catch(e => ({ p: '', err: cut(e.message, 80) })); if (own?.slots || o.own || !env.SERPAPI_KEY) return { place: null, slots: own?.slots || null, p: own?.p || '', ...(own?.err ? { err: own.err } : {}), ...(own?.u ? { u: own.u } : {}), ...(own?.k ? { k: own.k } : {}), ...(own?.web && !o.web ? { web: own.web } : {}) };
   let place = null, token = o.token;
   if (!token) { place = await find(env, o.q); token = place?.token; }
   if (!token) return { place, slots: null };
@@ -73,7 +73,7 @@ export class Place extends DurableObject {
       throw new Error('The agent took too long. Try again.');
     });
   }
-  async book(site) { return this.kept('book2', v => v.p ? 6048e5 : 1728e5, () => bookOf(this.env, site).catch(e => ({ p: '', why: cut(e.message, 60) }))); }
+  async book(site) { return this.kept('book3', v => v.p ? 6048e5 : 1728e5, () => bookOf(this.env, site).catch(e => ({ p: '', k: 'unread', why: cut(e.message, 60) }))); }
   // What guests saw themselves on a booking page that machines cannot read. It helps everyone for a short while
   async saw(o) { await this.ctx.storage.put('t:' + o.date + ' ' + o.pax, { ok: o.ok, time: o.time, at: Date.now() }); }
   async slots(o) { await this.ctx.storage.setAlarm(Date.now() + 9e5); const t = await this.ctx.storage.get('t:' + o.date + ' ' + o.pax), r = await this.look(o); return !r.slots && t && Date.now() - t.at < 18e5 && Math.abs(mm(t.time) - mm(o.time)) <= 90 ? { ...r, seen: t } : r; }
@@ -280,12 +280,16 @@ const BOOKS = [
   ['dinnerbooking', /dinnerbooking\.com\/[^"'\s<>]*?\/(\d{2,6})\b/i], ['easytable', /(?:easytable\.com|easytablebooking\.com)\/[^"'\s<>]*?[?&;]id=(\w+)/i], ['superb', /(https?:\/\/[^"'\s<>]*superb(?:experience|\.community)[^"'\s<>]*)/i],
   ['covermanager', /covermanager\.com\/(?:reserve|reservation)\/module_restaurant\/([\w-]+)/i], ['resdiary', /resdiary\.com\/(?:widget|restaurant|w)\/(?:Standard\/)?([\w-]+)/i], ['tock', /exploretock\.com\/([\w-]+)/i], ['resy', /resy\.com\/cities\/([\w-]+\/(?:venues\/)?[\w-]+)/i],
   ['opentable', /opentable\.[a-z.]+\/(?:r\/|restref\/client\/?\?[^"']*?rid=|widget\/reservation\/[^"']*?rid=)([\w-]+)/i], ['thefork', /(?:thefork|lafourchette|eltenedor)\.[a-z.]+\/([^"'\s<>]+)/i], ['tablein', /tablein\.com\/([^"'\s<>]+)/i], ['quandoo', /quandoo\.[a-z.]+\/([^"'\s<>]+)/i], ['guestplan', /guestplan\.com\/([^"'\s<>]*)/i], ['guestonline', /guestonline\.[a-z]+\/([^"'\s<>]+)/i], ['designmynight', /designmynight\.com\/([^"'\s<>]+)/i], ['tablecheck', /tablecheck\.com\/([^"'\s<>]+)/i], ['bookatable', /bookatable\.[a-z.]+\/([^"'\s<>]+)/i], ['resos', /resos\.com\/([^"'\s<>]+)/i], ['octotable', /octotable\.com\/([^"'\s<>]+)/i], ['overfull', /overfull\.[a-z]+\/([^"'\s<>]+)/i], ['tableo', /tableo\.com\/([^"'\s<>]+)/i], ['mozrest', /mozrest\.com\/([^"'\s<>]+)/i], ['tablepath', /tablepath\.com\/([^"'\s<>]+)/i], ['collins', /collinsbookings\.com\/([^"'\s<>]+)/i]];
-const BOOKW = /reserv|r[ée]serv|prenot|book|bestil|bord\b|table|mesa|taula|tisch/i;
+const BOOKW = /reserv|r[ée]serv|prenot|book|boka|bokning|bestil|bestel|varaa|buch(en|ung)|bord\b|table|mesa|taula|tisch/i, BOOKT = /book (a |your |now|online)|\breservations?\b|\breserve\b|r[ée]server|prenota|reservar|reservas?\b|bestil bord|bestill bord|boka bord|bordsbokning|bordbooking|reservieren|reservierung|varaa p/i;
 const bookIn = t => { const x = t.replace(/\\\//g, '/').replace(/&amp;/g, '&').replace(/%2F/gi, '/'); for (const [p, re] of BOOKS) { const m = x.match(re); if (m) { const i = m.index, a = x.lastIndexOf('http', i + 8), u = a >= 0 && i - a < 200 ? x.slice(a).match(/^https?:\/\/[^"'\s<>\\)]+/)?.[0] : ''; return { p, id: cut(m[1] || m[2], 300), u: /\.(js|css|png|svg)(\?|$)/.test(u || '') || !(u || '').includes(m[0].slice(0, 12)) ? '' : cut(u.replace(/^http:/, 'https:'), 500) }; } } return null; };
-const bookOf = async (env, site) => { const p = await page(env, site); if (!p) return { p: '', why: 'no page' }; let b = bookIn(p.t); if (b) return b; const S = new Set, X = new Set;
+const bookOf = async (env, site) => { const p = await page(env, site); if (!p) return { p: '', k: 'unread' }; let b = bookIn(p.t); if (b) return b; const S = new Set, X = new Set;
   for (const m of p.t.matchAll(/<a\b[^>]*?href=["']([^"'#]+)["'][^>]*>([\s\S]{0,120}?)<\/a>/gi)) { if (!BOOKW.test(m[1] + ' ' + m[2].replace(/<[^>]*>/g, ''))) continue; try { const u = new URL(m[1].replace(/&amp;/g, '&'), p.u.href); if (!/^https?:$/.test(u.protocol)) continue; if (host2(u.hostname) === host2(p.u.hostname)) S.add(u.href.replace(/^http:/, 'https:')); else X.add(u.href); } catch {} }
   for (const h of [...S].filter(h => h !== p.u.href).slice(0, 4)) { const y = await page(env, h, 5000).catch(() => null); b = y && bookIn(y.t); if (b) return b; }
-  const o = [...X].find(h => !/facebook|instagram|google|tripadvisor|booking\.com|linktr\.ee|book-?of-?ra|casino/.test(h)); return o ? { p: 'other', id: cut(o, 300) } : { p: '', why: S.size ? 'no system found' : 'no booking link' }; };
+  const o = [...X].find(h => !/facebook|instagram|google|tripadvisor|booking\.com|linktr\.ee|book-?of-?ra|casino/.test(h)); if (o) return { p: 'other', id: cut(o, 300) };
+  // Their own booking form, or a button that only a browser can open. A page is only called without booking when it can be read and never mentions it
+  const own = [...S].find(h => h !== p.u.href && /reserv|r%C3%A9serv|prenot|book|boka|bestil|varaa|buch|bord|table/i.test(new URL(h).pathname)); if (own) return { p: 'own', id: cut(own, 300) };
+  const tx = p.t.replace(/<style[\s\S]*?<\/style>/gi, ''); if (BOOKT.test(tx)) return { p: 'own', id: p.u.href };
+  return { p: '', k: (p.t.match(/<a\b/gi) || []).length < 4 ? 'unread' : 'none' }; };
 const coverKey = (n, c) => 'cover|' + flat(n).replace(/[^a-z0-9]+/g, ' ').trim() + '|' + flat(c).replace(/[^a-z0-9]+/g, ' ').trim();
 const imgs = async (env, q) => {
   const n = Math.min(5, Math.max(1, +q.n || 1)), out = []; let pid = /^[\w-]{10,300}$/.test(q.pid || '') ? q.pid : null;
@@ -471,7 +475,7 @@ export default {
       // Many places at one time, each asked at its own booking system
       if (at === 'tables' && req.method === 'POST') {
         const b = await req.json(), pax = Math.min(20, Math.max(1, +b.pax || 2)); if (!Array.isArray(b.l) || b.l.length > 30) return J({ error: 'Invalid' }, 400);
-        return J({ l: await Promise.all(b.l.map(async x => { if (!x?.name || !DATE.test(x.date) || !TIME.test(x.time)) return null; try { const r = await at1(env, key(cut(x.name, 120) + ' ' + cut(x.city, 80))).slots({ own: 1, name: cut(x.name, 120), city: cut(x.city, 80), cc: cut(x.cc, 2), web: cut(x.web, 600), date: x.date, time: x.time, pax }); return { s: r.slots, p: r.p, ...(r.seen ? { seen: r.seen } : {}), ...(r.u ? { u: r.u } : {}), ...(r.web ? { web: r.web } : {}) }; } catch { return null; } })) });
+        return J({ l: await Promise.all(b.l.map(async x => { if (!x?.name || !DATE.test(x.date) || !TIME.test(x.time)) return null; try { const r = await at1(env, key(cut(x.name, 120) + ' ' + cut(x.city, 80))).slots({ own: 1, name: cut(x.name, 120), city: cut(x.city, 80), cc: cut(x.cc, 2), web: cut(x.web, 600), date: x.date, time: x.time, pax }); return { s: r.slots, p: r.p, ...(r.seen ? { seen: r.seen } : {}), ...(r.u ? { u: r.u } : {}), ...(r.k ? { k: r.k } : {}), ...(r.web ? { web: r.web } : {}) }; } catch { return null; } })) });
       }
       if (at === 'photos') {
         const j = await serp(env, { engine: 'google_maps_photos', category_id: 'CgIYIA', data_id: q.dataId || '' });
