@@ -49,7 +49,7 @@ const step1 = (all, pax, time, onDay, tried) => { const S = (o, x) => !o.off && 
   const nums = new Set(all.filter(o => !o.k && /^\d{1,2}$/.test(o.t)).map(o => +o.t)), g = all.find(o => !o.k && !o.on && S(o) && o.t.length < 18 && PAXW(pax).test(o.t)) || (!onDay && nums.has(1) && nums.has(4) && !nums.has(27) ? all.find(o => !o.k && !o.on && S(o) && o.t === n) : null); if (g) return use(g, { do: 'click', id: g.id });
   if (!onDay) { const d = all.find(o => (!o.k || o.k.startsWith('input')) && S(o) && o.t.length < 40 && WHEN.test(o.t)); if (d) return use(d, { do: 'click', id: d.id }); }
   const m = all.find(o => !o.k && S(o) && o.t.length < 60 && (+time.slice(0, 2) >= 16 ? EVE : NOON).test(o.t)); if (m) return use(m, { do: 'click', id: m.id });
-  const go = all.find(o => (!o.k || o.k === 'input submit') && S(o, onDay ? 'd' : '') && o.t.length < 34 && GO.test(o.t)); return go ? use(go, { do: 'click', id: go.id }, onDay ? 'd' : '') : ''; };
+  const go = all.find(o => (!o.k || o.k === 'input submit') && S(o, onDay ? 'd' : '') && o.t.length < 26 && GO.test(o.t) && !/billede|image|photo|slide|bild/i.test(o.t)); return go ? use(go, { do: 'click', id: go.id }, onDay ? 'd' : '') : ''; };
 export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = () => {}, path = [] }) => {
   // The steps that worked last time are taken again without asking the model. Guests are written as # so the way fits any table
   const way = [], say = t => String(t || '').replace(new RegExp('(^|\\D)' + pax + '(?!\\d)', 'g'), '$1#').trim().slice(0, 80); let known = path.slice();
