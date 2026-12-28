@@ -56,7 +56,7 @@ export class Place extends DurableObject {
     });
   }
   async slots(o) { await this.ctx.storage.setAlarm(Date.now() + 9e5); return this.kept(`s:${o.date} ${o.time} ${o.pax}`, 18e4, () => slots(this.env, o)); }
-  async link(site) { return this.kept('og', v => (v ? 30 : 3) * 864e5, () => ogOf(this.env, site)); }
+  async link(site, name) { return this.kept('og', v => (v ? 30 : 3) * 864e5, () => ogOf(this.env, site, name)); }
   async guess(n, c, cc) { return this.kept('gs', v => (v ? 60 : 14) * 864e5, () => siteOf(this.env, n, c, cc)); }
   async alarm() { const l = await this.ctx.storage.list({ prefix: 's:' }), old = [...l].filter(([, v]) => v.end < Date.now()).map(([k]) => k); for (let i = 0; i < old.length; i += 100) await this.ctx.storage.delete(old.slice(i, i + 100)); if (old.length < l.size) await this.ctx.storage.setAlarm(Date.now() + 9e5); }
 }
@@ -193,7 +193,10 @@ const look = async c => { try { const r = await fetch(c.url, { headers: { range:
   return { ...c, s: +(c.s + Math.min(2.5, w / 600) + (a > .6 && a < 2 ? 1 : a > 2.6 ? -3 : 0) + (all && all / (w * h) < min ? -5 : 1)).toFixed(1) }; } catch { return null; } };
 const picIn = async (env, p) => { const L = cands(p); if (env.SITE_BASE) return L[0] || null; return (await Promise.all(L.map(look))).filter(x => x && x.s > 2).sort((a, b) => b.s - a.s)[0] || null; };
 const cred = (p, x) => ({ url: x.url, s: x.s, by: p.u.hostname.replace(/^www\./, ''), at: p.u.origin });
-const ogOf = async (env, site) => { try { const p = await page(env, site), x = p && await picIn(env, p); return x ? cred(p, x) : null; } catch { return null; } };
+// Old web addresses get taken over by others. A page that moved to another domain must still carry the name of the place
+const JUNK = /casino|slot gacor|togel|judi|sbobet|betting|poker online|porn|viagra|domain (is )?for sale|buy this domain|parked/i, host2 = h => h.replace(/^www\./, '').split('.').slice(-3).join('.');
+const own = (p, site, name) => !JUNK.test((p.t.match(/<title[^>]*>[^<]*/i) || [''])[0] + p.t.slice(0, 3000)) && (host2(p.u.hostname) === host2(new URL(site).hostname) || flat(p.t).replace(/[^a-z0-9]/g, '').includes(flat(name).replace(/\b(the|restaurant|ristorante|trattoria|bar|cafe)\b/g, '').replace(/[^a-z0-9]/g, '') || '?'));
+const ogOf = async (env, site, name) => { try { let p = await page(env, site); if (p && !env.SITE_BASE && !own(p, site, name || '')) p = null; const x = p && await picIn(env, p); return x ? cred(p, x) : null; } catch { return null; } };
 // No website on file: try the addresses a restaurant would pick, and only trust a page that carries both its name and its city
 const siteOf = async (env, name, city, cc) => {
   const w = flat(name).replace(/\s*[|/(–•].*$/, '').replace(/&/g, ' and ').replace(/['’`.]/g, '').split(/[^a-z0-9]+/).filter(Boolean); if (!w.length || !city || w.join('').length < 3) return null;
@@ -203,7 +206,7 @@ const siteOf = async (env, name, city, cc) => {
   if (!ok) return null; const x = await picIn(env, ok); return { site: ok.u.origin, ...(x ? cred(ok, x) : {}) }; };
 const imgs = async (env, q) => {
   const n = Math.min(5, Math.max(1, +q.n || 1)), out = []; let pid = /^[\w-]{10,300}$/.test(q.pid || '') ? q.pid : null;
-  if (/^https:\/\//.test(q.site || '')) { const o = await at1(env, 'site3|' + cut(q.site, 600)).link(cut(q.site, 600)); if (o) out.push(o); }
+  if (/^https:\/\//.test(q.site || '')) { const o = await at1(env, 'site4|' + cut(q.site, 600)).link(cut(q.site, 600), cut(q.name || q.q, 120)); if (o) out.push(o); }
   let site; if (!q.site && q.name && q.city) { const o = await at1(env, 'guess|' + flat(q.name) + '|' + flat(q.city)).guess(cut(q.name, 120), cut(q.city, 80), cut(q.cc, 2)); if (o) { site = o.site; if (o.url) out.push({ url: o.url, s: o.s, by: o.by, at: o.at }); } }
   if (out.length < n && env.GOOGLE_PLACES_KEY && q.q) try {
     const lat = +q.lat, lon = +q.lon;
