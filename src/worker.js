@@ -60,6 +60,8 @@ export class Place extends DurableObject {
   async shelve(o) { const old = await this.shelf(); if (old && old.l.length > 9) { const h = new Set(o.l.map(x => x.name)); if (old.l.filter(x => h.has(x.name)).length < old.l.length * .5) return false; }
     const t = JSON.stringify({ ...o, at: Date.now() }), n = Math.ceil(t.length / 4e5); for (let i = 0; i < n; i++) await this.ctx.storage.put('q' + i, t.slice(i * 4e5, (i + 1) * 4e5)); await this.ctx.storage.put('qn', n); return true; }
   async shelf() { const n = await this.ctx.storage.get('qn'); if (!n) return null; let t = ''; for (let i = 0; i < n; i++) t += await this.ctx.storage.get('q' + i); return JSON.parse(t); }
+  // Google gives 1,000 pictures a month for free. This stops before that, so they never cost anything
+  async spend(max) { const n = (await this.ctx.storage.get('n')) || 0; if (n >= max) return false; await this.ctx.storage.put('n', n + 1); return true; }
   // One guest photo per restaurant, shown to everyone. The first one stays, and three reports take it down
   async cover(b, by) { const o = await this.ctx.storage.get('cov'); if (o?.b && o.by !== by) return false; if (o?.off) return false; await this.ctx.storage.put('cov', { b, by, rep: [] }); return true; }
   async hasCover() { const o = await this.ctx.storage.get('cov'); return !!o?.b; }
@@ -232,7 +234,7 @@ const imgs = async (env, q) => {
     const lat = +q.lat, lon = +q.lon;
     if (!pid) pid = (await gp(env, 'places:searchText', 'places.id', { textQuery: cut(q.q, 200), pageSize: 1, ...(q.lat && Number.isFinite(lat) && Number.isFinite(lon) ? { locationBias: { circle: { center: { latitude: lat, longitude: lon }, radius: 300 } } } : {}) })).places?.[0]?.id || null;
     const P = pid ? (await gp(env, 'places/' + pid, 'id,photos')).photos || [] : [];
-    for (const p of P.slice(0, n - out.length)) { const j = await gp(env, p.name + '/media?maxWidthPx=640&skipHttpRedirect=true'), a = p.authorAttributions?.[0]; if (/^https:/.test(j.photoUri || '')) out.push({ url: j.photoUri, by: cut(a?.displayName, 60), at: /^(https:)?\/\//.test(a?.uri || '') ? a.uri.replace(/^\/\//, 'https://') : '' }); }
+    for (const p of P.slice(0, n - out.length)) { if (!await at1(env, 'gphotos|' + new Date(Date.now() - 288e5).toISOString().slice(0, 7)).spend(+env.PHOTO_CAP || 950)) break; const j = await gp(env, p.name + '/media?maxWidthPx=640&skipHttpRedirect=true'), a = p.authorAttributions?.[0]; if (/^https:/.test(j.photoUri || '')) out.push({ url: j.photoUri, g: 1, by: cut(a?.displayName, 60), at: /^(https:)?\/\//.test(a?.uri || '') ? a.uri.replace(/^\/\//, 'https://') : '' }); }
   } catch (e) { console.log('photo', e.message); }
   if (!out.length && q.name && q.o) { const k = coverKey(q.name, q.city); if (await at1(env, k).hasCover()) out.push({ url: q.o + '/api/cover?k=' + encodeURIComponent(k.slice(6)), s: 3, by: 'Guest photo', at: '' }); }
   return { pid, l: out, ...(site ? { site } : {}) };
