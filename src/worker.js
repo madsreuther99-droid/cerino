@@ -9,6 +9,7 @@ const DATE = /^\d{4}-\d\d-\d\d$/, TIME = /^\d\d:\d\d$/;
 // Provider of free tables and photos. Swap it by keeping the same three functions.
 const serp = async (env, params) => {
   if (!env.SERPAPI_KEY) throw new Error('The table service is not set up yet');
+  if (env.SERP_MINE && !await at1(env, 'owner').serpLeft()) throw new Error('This month\'s table lookups are used up');
   const r = await fetch((env.SERP_BASE || 'https://serpapi.com') + '/search.json?' + new URLSearchParams({ ...params, api_key: env.SERPAPI_KEY }));
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(cut(j.error || 'The table service answered ' + r.status, 200));
@@ -119,8 +120,11 @@ export class Place extends DurableObject {
   // An export that Google is still packing belongs to the account, so it is not lost when the page is closed
   async job(o) { if (o === undefined) { const j = await this.ctx.storage.get('job'); return j && Date.now() - j.last < 33e5 ? j : null; } if (o) await this.ctx.storage.put('job', o); else await this.ctx.storage.delete('job'); }
   async ownKey() { return (await this.ctx.storage.get('gkey')) || ''; }
+  async ownKeys() { return { g: (await this.ctx.storage.get('gkey')) || '', s: (await this.ctx.storage.get('skey')) || '' }; }
+  // The free plan has 250 lookups a month for everyone together. This stops just before
+  async serpLeft() { const m = 'serp' + new Date().toISOString().slice(0, 7), n = (await this.ctx.storage.get(m)) || 0; if (n >= 240) return false; await this.ctx.storage.put(m, n + 1); return true; }
   // The first person with the setup code becomes the owner. After that only the same Google account can change the key
-  async setKey(who, k) { const o = await this.ctx.storage.get('own'); if (o && o !== who) return false; await this.ctx.storage.put({ own: who, gkey: k }); return true; }
+  async setKey(who, k, n = 'gkey') { const o = await this.ctx.storage.get('own'); if (o && o !== who) return false; await this.ctx.storage.put({ own: who, [n]: k }); return true; }
   async dropMe() { await this.ctx.storage.deleteAll(); }
   async packed(set) { if (set) await this.ctx.storage.put('lp', set); return (await this.ctx.storage.get('lp')) || 0; }
   // Google gives 1,000 pictures a month for free. This stops before that, so they never cost anything
@@ -418,7 +422,7 @@ export default {
   async fetch(req, env, ctx) {
     const u = new URL(req.url), q = Object.fromEntries(u.searchParams), at = u.pathname.replace('/api/', '');
     // The owner can give Cerino its Google key from inside the app. It is kept on the server and never sent out again
-    if (u.pathname.startsWith('/api/') && !env.GOOGLE_PLACES_KEY) { if (!CONF || Date.now() - CONF.at > 6e4) CONF = { at: Date.now(), k: await at1(env, 'owner').ownKey().catch(() => '') }; if (CONF.k) env = { ...env, GOOGLE_PLACES_KEY: CONF.k }; }
+    if (u.pathname.startsWith('/api/') && !(env.GOOGLE_PLACES_KEY && env.SERPAPI_KEY)) { if (!CONF || Date.now() - CONF.at > 6e4) CONF = { at: Date.now(), k: await at1(env, 'owner').ownKeys().catch(() => ({})) }; if (CONF.k.g && !env.GOOGLE_PLACES_KEY) env = { ...env, GOOGLE_PLACES_KEY: CONF.k.g }; if (CONF.k.s && !env.SERPAPI_KEY) env = { ...env, SERPAPI_KEY: CONF.k.s, SERP_MINE: '1' }; }
     if (!u.pathname.startsWith('/api/')) { if (env.ASSETS) return env.ASSETS.fetch(req); // without its own files the server shows the GitHub Pages copy
       const r = await fetch((env.SITE || 'https://madsreuther99-droid.github.io/cerino') + u.pathname, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', cf: { cacheTtl: 60 } }), h = new Headers(r.headers); h.delete('set-cookie'); if (u.pathname === '/sw.js') h.set('cache-control', 'no-cache'); return new Response(r.body, { status: r.status, headers: h }); }
     if (+req.headers.get('content-length') > (at === 'move' || at === 'shelf' || at === 'me' ? 6e6 : 900000)) return J({ error: 'Too large' }, 413);
@@ -473,7 +477,7 @@ export default {
       if (bl && req.method === 'PUT') { const p = await prof(bl[1]).verify(); if (!p) return J({ error: 'Not found' }, 404); await dir.set(bl[1], p); return J({ ok: 1 }); }
       if (bl && req.method === 'DELETE') { await dir.block(bl[1]); return J({ ok: 1 }); }
       if (at === 'setup' && req.method === 'POST') { if (env.LIMIT && !(await env.LIMIT.limit({ key: 'setup' + (req.headers.get('cf-connecting-ip') || 'x') })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429); const b = await req.json(), s = sidOf(req), who = s && (await acc(env, s).read())?.who; if (!who) return J({ error: 'Log in with Google first. This page comes back by itself.' }, 401);
-        const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(b.code || ''))))].map(x => x.toString(16).padStart(2, '0')).join(''), k = String(b.key || '').trim(); if (h !== (env.SETUP_HASH || SETUP)) return J({ error: 'This link does not work.' }, 403); if (!/^AIza[\w-]{30,45}$/.test(k)) return J({ error: 'That does not look like a Google key. It starts with AIza.' }, 400);
+        const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(b.code || ''))))].map(x => x.toString(16).padStart(2, '0')).join(''), k = String(b.key || '').trim(); if (h !== (env.SETUP_HASH || SETUP)) return J({ error: 'This link does not work.' }, 403); if (/^[0-9a-f]{64}$/i.test(k)) { const r = await fetch((env.SERP_BASE || 'https://serpapi.com') + '/account.json?' + new URLSearchParams({ api_key: k }), { signal: AbortSignal.timeout(9000) }).catch(() => null); if (!r?.ok) return J({ error: 'SerpApi does not accept the key.' }, 400); if (!await at1(env, 'owner').setKey(who, k, 'skey')) return J({ error: 'Only the owner can change this.' }, 403); CONF = null; return J({ ok: 1, s: 1 }); } if (!/^AIza[\w-]{30,45}$/.test(k)) return J({ error: 'That does not look like a key from Google or SerpApi.' }, 400);
         try { await gp({ ...env, GOOGLE_PLACES_KEY: k }, 'places:searchText', 'places.id', { textQuery: 'Restaurant Copenhagen', pageSize: 1 }); } catch (e) { return J({ error: 'Google does not accept the key yet. ' + e.message + '.' }, 400); }
         if (!await at1(env, 'owner').setKey(who, k)) return J({ error: 'Only the owner can change this.' }, 403); CONF = null; return J({ ok: 1 }); }
       if (at === 'caps') return J({ tables: true, gtables: !!env.SERPAPI_KEY, agent: !!env.ANTHROPIC_API_KEY, google: !!env.GOOGLE_CLIENT_ID, photos: !!env.GOOGLE_PLACES_KEY });
@@ -550,7 +554,7 @@ export default {
         return J({ l: await Promise.all(b.l.map(async x => { if (!x?.name || !DATE.test(x.date) || !TIME.test(x.time)) return null; try { const r = await at1(env, key(cut(x.name, 120) + ' ' + cut(x.city, 80))).slots({ own: 1, name: cut(x.name, 120), city: cut(x.city, 80), ar: cut(x.ar, 60), cc: cut(x.cc, 2), web: cut(x.web, 600), date: x.date, time: x.time, pax }); return { s: r.slots, p: r.p, ...(r.seen ? { seen: r.seen } : {}), ...(r.u ? { u: r.u } : {}), ...(r.k ? { k: r.k } : {}), ...(r.web ? { web: r.web } : {}) }; } catch { return null; } })) });
       }
       if (at === 'photos') {
-        const j = await serp(env, { engine: 'google_maps_photos', category_id: 'CgIYIA', data_id: q.dataId || '' });
+        if (env.SERP_MINE) return J({ photos: [] }); const j = await serp(env, { engine: 'google_maps_photos', category_id: 'CgIYIA', data_id: q.dataId || '' });
         return J({ photos: (j.photos || []).slice(0, 10).map(x => x.image || x.thumbnail) });
       }
       if (req.method !== 'POST') return J({ error: 'Not found' }, 404);
