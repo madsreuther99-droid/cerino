@@ -1,5 +1,6 @@
 // The small server behind Cerino. Runs on Cloudflare Workers. Guests need no account.
 import { DurableObject } from 'cloudflare:workers';
+import TOWNS from './towns.js';
 import '../public/prompts.js';
 const J = (x, s = 200) => Response.json(x, { status: s, headers: { 'cache-control': 'no-store' } });
 const cut = (s, n) => String(s ?? '').slice(0, n);
@@ -40,6 +41,8 @@ const slots = async (env, o) => {
 };
 // One object per restaurant, shared by everyone. A question is asked once and the answer serves all, so cost follows the number of restaurants and not the number of people
 const key = (...a) => a.map(x => String(x || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()).join('|');
+let GRID; const town = (lat, lon) => { if (!GRID) { GRID = new Map; for (const x of TOWNS.split('\n')) { const [n, c, a, o, p] = x.split('|'), k = Math.floor(a) + '_' + Math.floor(o); GRID.get(k)?.push([n, c, +a, +o, +p]) || GRID.set(k, [[n, c, +a, +o, +p]]); } }
+  let best = null, top = 0; for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const t of GRID.get((Math.floor(lat) + i) + '_' + (Math.floor(lon) + j)) || []) { const d = Math.hypot((t[2] - lat) * 111, (t[3] - lon) * 111 * Math.cos(lat * Math.PI / 180)), s = t[4] / (d + 2) ** 2; if (d < 45 && s > top) { top = s; best = t; } } return best && [best[0], best[1]]; };
 const at1 = (env, k) => env.PLACE.get(env.PLACE.idFromName(k));
 const KEEP = { critics: 30, team: 14, look: 14 }; // days
 export class Place extends DurableObject {
@@ -57,9 +60,15 @@ export class Place extends DurableObject {
   }
   async slots(o) { await this.ctx.storage.setAlarm(Date.now() + 9e5); return this.kept(`s:${o.date} ${o.time} ${o.pax}`, 18e4, () => slots(this.env, o)); }
   // A shared list, kept so that one person's visit to Google serves everyone who follows it
-  async shelve(o) { const old = await this.shelf(); if (old && old.l.length > 9) { const h = new Set(o.l.map(x => x.name)); if (old.l.filter(x => h.has(x.name)).length < old.l.length * .5) return false; }
-    const t = JSON.stringify({ ...o, at: Date.now() }), n = Math.ceil(t.length / 4e5); for (let i = 0; i < n; i++) await this.ctx.storage.put('q' + i, t.slice(i * 4e5, (i + 1) * 4e5)); await this.ctx.storage.put('qn', n); return true; }
-  async shelf() { const n = await this.ctx.storage.get('qn'); if (!n) return null; let t = ''; for (let i = 0; i < n; i++) t += await this.ctx.storage.get('q' + i); return JSON.parse(t); }
+  async shelve(o) { const old = await this.rawShelf(); if (old && old.l.length > 9) { const h = new Set(o.l.map(x => x.name)); if (old.l.filter(x => h.has(x.name)).length < old.l.length * .5) return false; }
+    for (const r of o.l) if (r.lat != null) { const t = town(r.lat, r.lon); if (t) { r.city ||= t[0]; r.cc = t[1]; } }
+    const t = JSON.stringify({ ...o, at: Date.now() }), n = Math.ceil(t.length / 4e5); for (let i = 0; i < n; i++) await this.ctx.storage.put('q' + i, t.slice(i * 4e5, (i + 1) * 4e5)); await this.ctx.storage.put('qn', n); if (!await this.ctx.storage.getAlarm()) await this.ctx.storage.setAlarm(Date.now() + 500); return true; }
+  async rawShelf() { const n = await this.ctx.storage.get('qn'); if (!n) return null; let t = ''; for (let i = 0; i < n; i++) t += await this.ctx.storage.get('q' + i); return JSON.parse(t); }
+  async shelf() { const o = await this.rawShelf(); if (!o) return null; const P = (await this.ctx.storage.get('pics')) || {}; for (const r of o.l) { const p = P[r.cid || r.name]; if (p?.s) r.web ||= p.s; if (p?.u) r.pic = { url: p.u, s: p.p, by: p.b, at: p.a }; } return o; }
+  // The pictures for a whole list are found here, in the background and only once. Everyone who opens the list gets them with it
+  async paint() { const o = await this.rawShelf(), P = (await this.ctx.storage.get('pics')) || {}, todo = o.l.filter(r => { const p = P[r.cid || r.name]; return r.city && (!p || !p.u && r.web && !p.w); }), L = todo.slice(0, 24); if (!L.length) return;
+    await this.ctx.storage.setAlarm(Date.now() + 3e4); await Promise.all(L.map(async r => { let v = { w: r.web ? 1 : 0 }; try { const x = await imgs({ ...this.env, GOOGLE_PLACES_KEY: '' }, { n: 1, site: r.web || '', name: r.name, city: r.city, cc: r.cc || '' }), g = x.l[0]; v = { ...v, ...(x.site ? { s: x.site } : {}), ...(g ? { u: g.url, p: g.s, b: g.by, a: g.at } : {}) }; } catch {} P[r.cid || r.name] = v; }));
+    await this.ctx.storage.put('pics', P); if (todo.length > L.length) await this.ctx.storage.setAlarm(Date.now() + 50); else await this.ctx.storage.deleteAlarm(); }
   // Google gives 1,000 pictures a month for free. This stops before that, so they never cost anything
   async spend(max) { const n = (await this.ctx.storage.get('n')) || 0; if (n >= max) return false; await this.ctx.storage.put('n', n + 1); return true; }
   // One guest photo per restaurant, shown to everyone. The first one stays, and three reports take it down
@@ -69,7 +78,7 @@ export class Place extends DurableObject {
   async report(who) { const o = await this.ctx.storage.get('cov'); if (!o?.b || o.rep.includes(who)) return; o.rep.push(who); await this.ctx.storage.put('cov', o.rep.length > 2 ? { off: 1 } : o); }
   async link(site, name) { return this.kept('og', v => (v ? 30 : 3) * 864e5, () => ogOf(this.env, site, name)); }
   async guess(n, c, cc) { return this.kept('gs', v => (v ? 60 : 14) * 864e5, () => siteOf(this.env, n, c, cc)); }
-  async alarm() { const l = await this.ctx.storage.list({ prefix: 's:' }), old = [...l].filter(([, v]) => v.end < Date.now()).map(([k]) => k); for (let i = 0; i < old.length; i += 100) await this.ctx.storage.delete(old.slice(i, i + 100)); if (old.length < l.size) await this.ctx.storage.setAlarm(Date.now() + 9e5); }
+  async alarm() { if (await this.ctx.storage.get('qn')) return this.paint(); const l = await this.ctx.storage.list({ prefix: 's:' }), old = [...l].filter(([, v]) => v.end < Date.now()).map(([k]) => k); for (let i = 0; i < old.length; i += 100) await this.ctx.storage.delete(old.slice(i, i + 100)); if (old.length < l.size) await this.ctx.storage.setAlarm(Date.now() + 9e5); }
 }
 // Messages straight to the phone. The push only wakes the phone, which then fetches the text here
 const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
@@ -326,11 +335,12 @@ export default {
       if (at === 'list') { if (env.LIMIT && !(await env.LIMIT.limit({ key: 'l' + (req.headers.get('cf-connecting-ip') || 'x') })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429); 
         try { const r = await listOf(env, q); ctx.waitUntil(at1(env, 'shelf|' + r.id).shelve(r).catch(() => {})); return J(r); } catch (e) { const id = e.list || (/^[\w-]{20,60}$/.test(q.id || '') ? q.id : ''), k = id && await at1(env, 'shelf|' + id).shelf(); if (k) return J({ ...k, kept: k.at }); throw e; } }
       if (at === 'shelf' && req.method === 'POST') { const b = await req.json(); if (!/^[\w-]{20,60}$/.test(b.id || '') || !Array.isArray(b.l) || !b.l.length || b.l.length > 12000) return J({ error: 'Invalid' }, 400); const N = (v, m) => Number.isFinite(v) && Math.abs(v) <= m ? v : null;
-        const ok = await at1(env, 'shelf|' + b.id).shelve({ id: b.id, title: cut(b.title, 80) || 'Google Maps list', total: b.l.length, l: b.l.map(p => ({ name: cut(p?.name, 120), address: cut(p?.address, 200), city: cut(p?.city, 60), lat: N(p?.lat, 90), lon: N(p?.lon, 180), cid: /^[\d:-]{3,60}$/.test(p?.cid || '') ? cidN(p.cid) : '', ...(p?.ap === 1 || p?.ap === 2 ? { ap: p.ap } : {}) })).filter(p => p.name) }); return ok ? J({ ok: 1 }) : J({ error: 'That is not the same list' }, 409); }
+        const ok = await at1(env, 'shelf|' + b.id).shelve({ id: b.id, title: cut(b.title, 80) || 'Google Maps list', total: b.l.length, l: b.l.map(p => ({ name: cut(p?.name, 120), address: cut(p?.address, 200), city: cut(p?.city, 60), lat: N(p?.lat, 90), lon: N(p?.lon, 180), cid: /^[\d:-]{3,60}$/.test(p?.cid || '') ? cidN(p.cid) : '', ...(p?.ap === 1 || p?.ap === 2 ? { ap: p.ap } : {}), ...(/^https:\/\/[^\s"<>]{4,300}$/.test(p?.web || '') ? { web: p.web } : {}) })).filter(p => p.name) }); return ok ? J({ ok: 1 }) : J({ error: 'That is not the same list' }, 409); }
       if (at === 'cover' && req.method === 'GET') { const b = await at1(env, 'cover|' + cut(q.k, 250)).getCover(); return b ? new Response(b, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'" } }) : new Response(null, { status: 404 }); }
       if (at === 'cover' && req.method === 'POST') { const name = cut(q.name, 120), city = cut(q.city, 80), by = req.headers.get('x-secret') || ''; if (!name.trim() || !city.trim() || !/^[\w-]{16,60}$/.test(by)) return J({ error: 'Invalid' }, 400); const b = new Uint8Array(await req.arrayBuffer()); if (b.length < 2000 || b.length > 120000 || b[0] !== 255 || b[1] !== 216) return J({ error: 'That is not a small JPEG' }, 400);
         const k = coverKey(name, city); return await at1(env, k).cover(b, by) ? J({ url: u.origin + '/api/cover?k=' + encodeURIComponent(k.slice(6)) }) : J({ error: 'This place already has a shared cover' }, 409); }
       if (at === 'cover/report' && req.method === 'POST') { const h = b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('r' + (req.headers.get('cf-connecting-ip') || 'x')))).slice(0, 16); await at1(env, 'cover|' + cut(q.k, 250)).report(h); return J({ ok: 1 }); }
+      if (at === 'where' && req.method === 'POST') { const b = await req.json(); if (!Array.isArray(b.l) || b.l.length > 6000) return J({ error: 'Invalid' }, 400); return J({ l: b.l.map(x => Number.isFinite(x?.[0]) && Number.isFinite(x?.[1]) ? town(x[0], x[1]) : null) }); }
       if (at === 'imgs' && req.method === 'POST') { const b = await req.json(); if (!Array.isArray(b.l) || b.l.length > 20) return J({ error: 'Invalid' }, 400); return J({ l: await Promise.all(b.l.map(async x => { try { const r = await imgs({ ...env, GOOGLE_PLACES_KEY: '' }, { n: 1, o: u.origin, site: cut(x?.site, 600), name: cut(x?.name, 120), city: cut(x?.city, 80), cc: cut(x?.cc, 2) }); return { ...(r.l[0] || {}), ...(r.site ? { site: r.site } : {}) }; } catch { return null; } })) }); }
       if (at === 'img') return J(await imgs(env, { ...q, o: u.origin }));
       const v = at.match(/^profile\/(\w{16,32})(\/follow|\/followers)?$/);
