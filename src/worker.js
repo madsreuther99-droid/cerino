@@ -183,8 +183,8 @@ const listOf = async (env, q) => {
     const r = await fetch(env.LIST_BASE ? env.LIST_BASE + v.pathname : v, { redirect: 'manual' }), l = r.headers.get('location'); if (!l) break; at = new URL(l, v).href; id = idIn(at);
   }
   if (!id) throw new Error('That is not a link to a shared Google Maps list');
-  const read = async n => { const r = await fetch(`${b}/maps/preview/entitylist/getlist?authuser=0&hl=en&gl=dk&pb=!1m4!1s${id}!2e1!3m1!1e1!2e2!3e2!4i${n}!16b1`); if (!r.ok) return null; const t = await r.text(); try { return JSON.parse(t.replace(/^\)\]\}'/, ''))[0]; } catch { return null; } };
-  let d = await read(500); if (!Array.isArray(d)) throw new Error('Google did not open the list. Check that it is shared with a link.');
+  let why = ''; const read = async n => { const r = await fetch(`${b}/maps/preview/entitylist/getlist?authuser=0&hl=en&gl=dk&pb=!1m4!1s${id}!2e1!3m1!1e1!2e2!3e2!4i${n}!16b1`, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; Cerino/1.0; +https://github.com/madsreuther99-droid/cerino)', accept: '*/*', 'accept-language': 'en' } }); const t = await r.text(); if (r.ok) try { return JSON.parse(t.replace(/^\)\]\}'/, ''))[0]; } catch {} why = `${r.status} ${new URL(r.url || b).hostname} ${(r.headers.get('content-type') || '').split(';')[0]} ${(t.match(/<title>([^<]{0,60})/i) || [])[1] || t.length}`; return null; };
+  let d = await read(500); if (!Array.isArray(d)) throw new Error('Google did not open the list for the server (' + why + ').');
   const total = Number.isFinite(d[12]) ? d[12] : (d[8] || []).length; let L = d[8] || [];
   for (let i = 0; i < 4 && L.length < total; i++) { const e = await read(Math.min(12000, total + 1)); if (Array.isArray(e?.[8]) && e[8].length > L.length) L = e[8]; else await new Promise(f => setTimeout(f, 400 * (i + 1))); }
   const N = (v, m) => Number.isFinite(v) && Math.abs(v) <= m ? v : null;
