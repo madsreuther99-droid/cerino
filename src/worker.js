@@ -193,8 +193,10 @@ export class Watch extends DurableObject {
 const G = 'https://www.googleapis.com/auth/dataportability.saved.collections', DP = 'https://dataportability.googleapis.com/v1/', DAY = 864e5;
 const sidOf = req => (req.headers.get('cookie') || '').match(/(?:^|; )gi=([\w-]{36})/)?.[1], acc = (env, i) => env.IMPORT.get(env.IMPORT.idFromName(i));
 export class Import extends DurableObject {
-  async put(o) { await this.ctx.storage.put('o', { ...(await this.read()), ...o }); await this.ctx.storage.setAlarm(Date.now() + 180 * DAY); }
+  async put(o) { await this.ctx.storage.put('o', { ...(await this.read()), ...o }); await this.ctx.storage.setAlarm(Date.now() + 400 * DAY); }
   async read() { return this.ctx.storage.get('o'); }
+  // One login lasts for as long as Cerino is used. Every visit moves the end date
+  async touch() { const o = await this.read(); if (!o?.who) return false; const a = await this.ctx.storage.getAlarm(); if (!a || a < Date.now() + 398 * DAY) await this.ctx.storage.setAlarm(Date.now() + 400 * DAY); return true; }
   async drop() { await this.ctx.storage.deleteAlarm(); await this.ctx.storage.deleteAll(); }
   async pack(t, sid) { const n = Math.ceil(t.length / 4e5); for (let i = 0; i < n; i++) await this.ctx.storage.put('p' + i, t.slice(i * 4e5, (i + 1) * 4e5)); await this.ctx.storage.put('m', { n, sid, until: Date.now() + 36e5 }); await this.ctx.storage.setAlarm(Date.now() + 36e5); }
   async unpack() { const m = await this.ctx.storage.get('m'); if (!m || Date.now() > m.until) return null; let t = ''; for (let i = 0; i < m.n; i++) t += await this.ctx.storage.get('p' + i); await this.drop(); return { t, sid: m.sid }; }
@@ -204,11 +206,13 @@ const google = async (req, env, u, at) => {
   if (!env.GOOGLE_CLIENT_ID) return J({ error: 'Google login is not set up on this server yet' }, 503);
   const open = !env.GOOGLE_CLIENT_SECRET; // without a secret Google hands the token to the browser, and a new one is fetched when the app opens
   const back = u.origin + '/api/google/callback', sid = sidOf(req), base = env.GOOGLE_BASE; // GOOGLE_BASE is only for tests
-  const go = (to, c) => new Response(null, { status: 302, headers: { location: to, ...(c !== undefined ? { 'set-cookie': `gi=${c}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=${c ? 180 * 86400 : 0}${u.protocol === 'https:' ? '; Secure' : ''}` } : {}) } });
+  const go = (to, c) => new Response(null, { status: 302, headers: { location: to, ...(c !== undefined ? { 'set-cookie': `gi=${c}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=${c ? 400 * 86400 : 0}${u.protocol === 'https:' ? '; Secure' : ''}` } : {}) } });
   const token = b => fetch((base || 'https://oauth2.googleapis.com') + '/token', { method: 'POST', body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, ...b }) }).then(r => r.json());
   const pack = async t => (await fetch((base ? base + '/v1/' : DP) + 'portabilityArchive:initiate', { method: 'POST', headers: { authorization: 'Bearer ' + t, 'content-type': 'application/json' }, body: JSON.stringify({ resources: ['saved.collections'] }) })).json();
   if (at === 'google/start') {
     const quiet = open && sid && u.searchParams.has('quiet'), places = open && sid && u.searchParams.has('places'), id = quiet || places ? sid : crypto.randomUUID();
+    // Already logged in on this device, so Google is not asked again
+    if (open && sid && !quiet && !places && await acc(env, sid).touch().catch(() => false)) return go('/#google-in', sid);
     // Google does not let the login and the export share one question, so the login comes first and is enough on a new device
     if (open && !quiet && !places) return go('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: back, scope: 'openid email', state: id + '.w', response_type: 'token' }), id);
     return go('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: back, scope: G, state: id + (quiet ? '.q' : ''), ...(open ? { response_type: 'token', ...(quiet ? { prompt: 'none' } : {}) } : { response_type: 'code', access_type: 'offline', prompt: 'consent' }) }), id);
@@ -480,7 +484,7 @@ export default {
         const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(b.code || ''))))].map(x => x.toString(16).padStart(2, '0')).join(''), k = String(b.key || '').trim(); if (h !== (env.SETUP_HASH || SETUP)) return J({ error: 'This link does not work.' }, 403); if (/^[0-9a-f]{64}$/i.test(k)) { const r = await fetch((env.SERP_BASE || 'https://serpapi.com') + '/account.json?' + new URLSearchParams({ api_key: k }), { signal: AbortSignal.timeout(9000) }).catch(() => null); if (!r?.ok) return J({ error: 'SerpApi does not accept the key.' }, 400); if (!await at1(env, 'owner').setKey(who, k, 'skey')) return J({ error: 'Only the owner can change this.' }, 403); CONF = null; return J({ ok: 1, s: 1 }); } if (!/^AIza[\w-]{30,45}$/.test(k)) return J({ error: 'That does not look like a key from Google or SerpApi.' }, 400);
         try { await gp({ ...env, GOOGLE_PLACES_KEY: k }, 'places:searchText', 'places.id', { textQuery: 'Restaurant Copenhagen', pageSize: 1 }); } catch (e) { return J({ error: 'Google does not accept the key yet. ' + e.message + '.' }, 400); }
         if (!await at1(env, 'owner').setKey(who, k)) return J({ error: 'Only the owner can change this.' }, 403); CONF = null; return J({ ok: 1 }); }
-      if (at === 'caps') return J({ tables: true, gtables: !!env.SERPAPI_KEY, agent: !!env.ANTHROPIC_API_KEY, google: !!env.GOOGLE_CLIENT_ID, photos: !!env.GOOGLE_PLACES_KEY });
+      if (at === 'caps') { const s = sidOf(req), me = !!s && await acc(env, s).touch().catch(() => false), r = J({ me, tables: true, gtables: !!env.SERPAPI_KEY, agent: !!env.ANTHROPIC_API_KEY, google: !!env.GOOGLE_CLIENT_ID, photos: !!env.GOOGLE_PLACES_KEY }); if (me) r.headers.append('set-cookie', `gi=${s}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=${400 * 86400}${u.protocol === 'https:' ? '; Secure' : ''}`); return r; }
       // Moves a collection and its Google login to another phone. The link works once and for one hour
       if (at === 'me') {
         const s = sidOf(req), who = s && (await acc(env, s).read())?.who; if (!who) return J({ error: 'Continue with Google' }, 401); const me = at1(env, 'me|' + who);
@@ -515,7 +519,7 @@ export default {
       }
       if (at.startsWith('move/') && req.method === 'POST') {
         const c = at.slice(5); if (!/^[\w-]{36}$/.test(c)) return J({ error: 'Not found' }, 404); const o = await acc(env, 'move-' + c).unpack(); if (!o) return J({ error: 'This link has been used or is too old' }, 404);
-        return new Response(o.t, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...(o.sid ? { 'set-cookie': `gi=${o.sid}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=${180 * 86400}${u.protocol === 'https:' ? '; Secure' : ''}` } : {}) } });
+        return new Response(o.t, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...(o.sid ? { 'set-cookie': `gi=${o.sid}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=${400 * 86400}${u.protocol === 'https:' ? '; Secure' : ''}` } : {}) } });
       }
       if (at === 'inbox') return /^[\w-]{12,60}$/.test(q.t || '') ? J({ l: await env.INBOX.get(env.INBOX.idFromName(q.t)).take() }) : J({ error: 'Invalid' }, 400);
       if (at === 'push' && req.method === 'GET') return J({ key: (await dir.keys()).pub });
