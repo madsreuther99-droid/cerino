@@ -16,7 +16,7 @@ const DEMO=[
 {id:'e5',name:'Bar Cometa',city:'Barcelona',tz:'Europe/Madrid',cuisine:'Tapas',lat:41.39,lon:2.17,face:180,flo:3,wid:24,outdoor:true,hours:all('12:00','00:30'),slots:['12:30','13:30','20:00','21:30'],dishes:[{name:'Tortilla with a soft centre',why:'Comes out warm every half hour'}]},
 {id:'e6',name:'Maison Perle',city:'Paris',tz:'Europe/Paris',cuisine:'French brasserie',lat:48.86,lon:2.35,face:180,flo:5,wid:30,outdoor:true,hours:all('08:00','23:30'),slots:['12:00','12:30','14:00','19:30'],dishes:[{name:'Steak au poivre',why:'Flambéed at the table'}]}].map(r=>({...r,demo:true}));
 let tab='mine',view='home',guest=null,own=null,only='',rows=[],real=false,loaded=false,db=null,uid=null,sample=null,web=false,cur=null,off=null,live={},f={};
-let st={w:'tom',date:'',time:'12:30',pax:2};
+let st={w:'tom',date:'',time:'19:00',pax:2};
 
 // Tid. Klokkeslæt er altid stedets egen tid.
 const TZ=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',TZOK=new Map,tz=r=>{if(!r.tz)return TZ;let z=TZOK.get(r.tz);if(!z){try{new Intl.DateTimeFormat('en',{timeZone:r.tz});z=r.tz}catch{z=TZ}TZOK.set(r.tz,z)}return z};
