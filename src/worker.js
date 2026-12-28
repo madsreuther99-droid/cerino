@@ -56,6 +56,15 @@ export class Place extends DurableObject {
     });
   }
   async slots(o) { await this.ctx.storage.setAlarm(Date.now() + 9e5); return this.kept(`s:${o.date} ${o.time} ${o.pax}`, 18e4, () => slots(this.env, o)); }
+  // A shared list, kept so that one person's visit to Google serves everyone who follows it
+  async shelve(o) { const old = await this.shelf(); if (old && old.l.length > 9) { const h = new Set(o.l.map(x => x.name)); if (old.l.filter(x => h.has(x.name)).length < old.l.length * .5) return false; }
+    const t = JSON.stringify({ ...o, at: Date.now() }), n = Math.ceil(t.length / 4e5); for (let i = 0; i < n; i++) await this.ctx.storage.put('q' + i, t.slice(i * 4e5, (i + 1) * 4e5)); await this.ctx.storage.put('qn', n); return true; }
+  async shelf() { const n = await this.ctx.storage.get('qn'); if (!n) return null; let t = ''; for (let i = 0; i < n; i++) t += await this.ctx.storage.get('q' + i); return JSON.parse(t); }
+  // One guest photo per restaurant, shown to everyone. The first one stays, and three reports take it down
+  async cover(b, by) { const o = await this.ctx.storage.get('cov'); if (o?.b && o.by !== by) return false; if (o?.off) return false; await this.ctx.storage.put('cov', { b, by, rep: [] }); return true; }
+  async hasCover() { const o = await this.ctx.storage.get('cov'); return !!o?.b; }
+  async getCover() { return (await this.ctx.storage.get('cov'))?.b || null; }
+  async report(who) { const o = await this.ctx.storage.get('cov'); if (!o?.b || o.rep.includes(who)) return; o.rep.push(who); await this.ctx.storage.put('cov', o.rep.length > 2 ? { off: 1 } : o); }
   async link(site, name) { return this.kept('og', v => (v ? 30 : 3) * 864e5, () => ogOf(this.env, site, name)); }
   async guess(n, c, cc) { return this.kept('gs', v => (v ? 60 : 14) * 864e5, () => siteOf(this.env, n, c, cc)); }
   async alarm() { const l = await this.ctx.storage.list({ prefix: 's:' }), old = [...l].filter(([, v]) => v.end < Date.now()).map(([k]) => k); for (let i = 0; i < old.length; i += 100) await this.ctx.storage.delete(old.slice(i, i + 100)); if (old.length < l.size) await this.ctx.storage.setAlarm(Date.now() + 9e5); }
@@ -204,6 +213,7 @@ const siteOf = async (env, name, city, cc) => {
   const H = [...new Set([...tl.map(t => a + '.' + t), ...tl.map(t => 'restaurant' + a + '.' + t), ...(h !== a ? tl.map(t => h + '.' + t) : []), a + c + '.com', a + 'restaurant.com', a + 'bar.com'])].slice(0, 9);
   const R = await Promise.all(H.map(x => page(env, 'https://' + x + '/', 5000).catch(() => null))), ok = R.find(p => { if (!p) return false; const f = flat(p.t), ti = flat((p.t.match(/<title[^>]*>([^<]*)/i) || [])[1] + ' ' + ((p.t.match(/og:(?:title|site_name)["'][^>]*content=["']([^"']+)/i) || [])[1] || '')).replace(/[^a-z0-9]/g, ''); return ti.includes(a) && f.replace(/[^a-z]/g, '').includes(c) && /menu|restaur|reserv|book|bar|caf|food|wine|vin|carta|spise|kitchen|cocina|cuisine/.test(f) && !/domain (is )?for sale|buy this domain/.test(f); });
   if (!ok) return null; const x = await picIn(env, ok); return { site: ok.u.origin, ...(x ? cred(ok, x) : {}) }; };
+const coverKey = (n, c) => 'cover|' + flat(n).replace(/[^a-z0-9]+/g, ' ').trim() + '|' + flat(c).replace(/[^a-z0-9]+/g, ' ').trim();
 const imgs = async (env, q) => {
   const n = Math.min(5, Math.max(1, +q.n || 1)), out = []; let pid = /^[\w-]{10,300}$/.test(q.pid || '') ? q.pid : null;
   if (/^https:\/\//.test(q.site || '')) { const o = await at1(env, 'site4|' + cut(q.site, 600)).link(cut(q.site, 600), cut(q.name || q.q, 120)); if (o) out.push(o); }
@@ -214,6 +224,7 @@ const imgs = async (env, q) => {
     const P = pid ? (await gp(env, 'places/' + pid, 'id,photos')).photos || [] : [];
     for (const p of P.slice(0, n - out.length)) { const j = await gp(env, p.name + '/media?maxWidthPx=640&skipHttpRedirect=true'), a = p.authorAttributions?.[0]; if (/^https:/.test(j.photoUri || '')) out.push({ url: j.photoUri, by: cut(a?.displayName, 60), at: /^(https:)?\/\//.test(a?.uri || '') ? a.uri.replace(/^\/\//, 'https://') : '' }); }
   } catch (e) { console.log('photo', e.message); }
+  if (!out.length && q.name && q.o) { const k = coverKey(q.name, q.city); if (await at1(env, k).hasCover()) out.push({ url: q.o + '/api/cover?k=' + encodeURIComponent(k.slice(6)), s: 3, by: 'Guest photo', at: '' }); }
   return { pid, l: out, ...(site ? { site } : {}) };
 };
 // A shared Google Maps list, read fresh each time. Google has not documented the format, so this can break if they change it
@@ -288,19 +299,26 @@ const place = p => ({ name: cut(p.name, 90), city: cut(p.city, 80), address: cut
   lat: Number.isFinite(p.lat) ? p.lat : null, lon: Number.isFinite(p.lon) ? p.lon : null, face: Number.isFinite(p.face) ? p.face : null, flo: Number.isFinite(p.flo) ? p.flo : 4, wid: Number.isFinite(p.wid) ? p.wid : 18, outdoor: !!p.outdoor });
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const u = new URL(req.url), q = Object.fromEntries(u.searchParams), at = u.pathname.replace('/api/', '');
     if (!u.pathname.startsWith('/api/')) { if (env.ASSETS) return env.ASSETS.fetch(req); // without its own files the server shows the GitHub Pages copy
       const r = await fetch((env.SITE || 'https://madsreuther99-droid.github.io/cerino') + u.pathname, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', cf: { cacheTtl: 60 } }), h = new Headers(r.headers); h.delete('set-cookie'); if (u.pathname === '/sw.js') h.set('cache-control', 'no-cache'); return new Response(r.body, { status: r.status, headers: h }); }
-    if (+req.headers.get('content-length') > (at === 'move' ? 6e6 : 900000)) return J({ error: 'Too large' }, 413);
+    if (+req.headers.get('content-length') > (at === 'move' || at === 'shelf' ? 6e6 : 900000)) return J({ error: 'Too large' }, 413);
     try {
       if (at.startsWith('google/')) return await google(req, env, u, at);
       const dir = env.DIRECTORY.get(env.DIRECTORY.idFromName('top')), prof = c => env.PROFILE.get(env.PROFILE.idFromName(c));
       if (req.method !== 'GET' && env.LIMIT && !env.CHEF_FAST && !(await env.LIMIT.limit({ key: req.headers.get('cf-connecting-ip') || 'x' })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429);
       if (at === 'top') return J({ l: await dir.top() });
-      if (at === 'list') { if (env.LIMIT && !(await env.LIMIT.limit({ key: 'l' + (req.headers.get('cf-connecting-ip') || 'x') })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429); return J(await listOf(env, q)); }
-      if (at === 'imgs' && req.method === 'POST') { const b = await req.json(); if (!Array.isArray(b.l) || b.l.length > 20) return J({ error: 'Invalid' }, 400); return J({ l: await Promise.all(b.l.map(async x => { try { const r = await imgs({ ...env, GOOGLE_PLACES_KEY: '' }, { n: 1, site: cut(x?.site, 600), name: cut(x?.name, 120), city: cut(x?.city, 80), cc: cut(x?.cc, 2) }); return { ...(r.l[0] || {}), ...(r.site ? { site: r.site } : {}) }; } catch { return null; } })) }); }
-      if (at === 'img') return J(await imgs(env, q));
+      if (at === 'list') { if (env.LIMIT && !(await env.LIMIT.limit({ key: 'l' + (req.headers.get('cf-connecting-ip') || 'x') })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429); 
+        try { const r = await listOf(env, q); ctx.waitUntil(at1(env, 'shelf|' + r.id).shelve(r).catch(() => {})); return J(r); } catch (e) { const id = e.list || (/^[\w-]{20,60}$/.test(q.id || '') ? q.id : ''), k = id && await at1(env, 'shelf|' + id).shelf(); if (k) return J({ ...k, kept: k.at }); throw e; } }
+      if (at === 'shelf' && req.method === 'POST') { const b = await req.json(); if (!/^[\w-]{20,60}$/.test(b.id || '') || !Array.isArray(b.l) || !b.l.length || b.l.length > 12000) return J({ error: 'Invalid' }, 400); const N = (v, m) => Number.isFinite(v) && Math.abs(v) <= m ? v : null;
+        const ok = await at1(env, 'shelf|' + b.id).shelve({ id: b.id, title: cut(b.title, 80) || 'Google Maps list', total: b.l.length, l: b.l.map(p => ({ name: cut(p?.name, 120), address: cut(p?.address, 200), city: cut(p?.city, 60), lat: N(p?.lat, 90), lon: N(p?.lon, 180), cid: /^[\d:-]{3,60}$/.test(p?.cid || '') ? p.cid : '' })).filter(p => p.name) }); return ok ? J({ ok: 1 }) : J({ error: 'That is not the same list' }, 409); }
+      if (at === 'cover' && req.method === 'GET') { const b = await at1(env, 'cover|' + cut(q.k, 250)).getCover(); return b ? new Response(b, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'" } }) : new Response(null, { status: 404 }); }
+      if (at === 'cover' && req.method === 'POST') { const name = cut(q.name, 120), city = cut(q.city, 80), by = req.headers.get('x-secret') || ''; if (!name.trim() || !city.trim() || !/^[\w-]{16,60}$/.test(by)) return J({ error: 'Invalid' }, 400); const b = new Uint8Array(await req.arrayBuffer()); if (b.length < 2000 || b.length > 120000 || b[0] !== 255 || b[1] !== 216) return J({ error: 'That is not a small JPEG' }, 400);
+        const k = coverKey(name, city); return await at1(env, k).cover(b, by) ? J({ url: u.origin + '/api/cover?k=' + encodeURIComponent(k.slice(6)) }) : J({ error: 'This place already has a shared cover' }, 409); }
+      if (at === 'cover/report' && req.method === 'POST') { const h = b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('r' + (req.headers.get('cf-connecting-ip') || 'x')))).slice(0, 16); await at1(env, 'cover|' + cut(q.k, 250)).report(h); return J({ ok: 1 }); }
+      if (at === 'imgs' && req.method === 'POST') { const b = await req.json(); if (!Array.isArray(b.l) || b.l.length > 20) return J({ error: 'Invalid' }, 400); return J({ l: await Promise.all(b.l.map(async x => { try { const r = await imgs({ ...env, GOOGLE_PLACES_KEY: '' }, { n: 1, o: u.origin, site: cut(x?.site, 600), name: cut(x?.name, 120), city: cut(x?.city, 80), cc: cut(x?.cc, 2) }); return { ...(r.l[0] || {}), ...(r.site ? { site: r.site } : {}) }; } catch { return null; } })) }); }
+      if (at === 'img') return J(await imgs(env, { ...q, o: u.origin }));
       const v = at.match(/^profile\/(\w{16,32})(\/follow|\/followers)?$/);
       if (v) {
         const o = prof(v[1]), sec = req.headers.get('x-secret') || '', no = () => J({ error: 'Only the owner can change this profile' }, 403);
