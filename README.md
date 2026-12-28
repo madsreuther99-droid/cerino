@@ -47,7 +47,7 @@ Optional keys add more. Answers are kept per restaurant and shared by everyone, 
 | `GOOGLE_PLACES_KEY` | Google Maps photos where the restaurant has none. 1,000 a month are free, then Google charges |
 | `SERPAPI_KEY` | Free tables shown as matches, and the table lookout |
 | `ANTHROPIC_API_KEY` | Agent, critics, chefs, events, tours. In Claude these run on each person's own plan |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Continue with Google |
+| `GOOGLE_CLIENT_ID` | Continue with Google. The ID is public and is enough on its own. Add `GOOGLE_CLIENT_SECRET` too if the server should fetch new places while the app is closed |
 | `OWNER_KEY` | Verifying professionals |
 
 Google setup: create a project, enable the Data Portability API, add the scope `dataportability.saved.collections` and the redirect address `https://YOUR-ADDRESS/api/google/callback`. Until Google has approved the app, only the test users you add can log in, and access lasts 7 days at a time.

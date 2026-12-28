@@ -118,14 +118,25 @@ export class Import extends DurableObject {
   async alarm() { await this.ctx.storage.deleteAll(); }
 }
 const google = async (req, env, u, at) => {
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return J({ error: 'Google login is not set up on this server yet' }, 503);
+  if (!env.GOOGLE_CLIENT_ID) return J({ error: 'Google login is not set up on this server yet' }, 503);
+  const open = !env.GOOGLE_CLIENT_SECRET; // without a secret Google hands the token to the browser, and a new one is fetched when the app opens
   const back = u.origin + '/api/google/callback', sid = sidOf(req), base = env.GOOGLE_BASE; // GOOGLE_BASE is only for tests
   const go = (to, c) => new Response(null, { status: 302, headers: { location: to, ...(c !== undefined ? { 'set-cookie': `gi=${c}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=${c ? 180 * 86400 : 0}${u.protocol === 'https:' ? '; Secure' : ''}` } : {}) } });
   const token = b => fetch((base || 'https://oauth2.googleapis.com') + '/token', { method: 'POST', body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, ...b }) }).then(r => r.json());
   const pack = async t => (await fetch((base ? base + '/v1/' : DP) + 'portabilityArchive:initiate', { method: 'POST', headers: { authorization: 'Bearer ' + t, 'content-type': 'application/json' }, body: JSON.stringify({ resources: ['saved.collections'] }) })).json();
   if (at === 'google/start') {
-    const id = crypto.randomUUID();
-    return go('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: back, response_type: 'code', scope: G, state: id, access_type: 'offline', prompt: 'consent' }), id);
+    const quiet = open && sid && u.searchParams.has('quiet'), id = quiet ? sid : crypto.randomUUID();
+    return go('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: back, scope: G, state: id + (quiet ? '.q' : ''), ...(open ? { response_type: 'token', ...(quiet ? { prompt: 'none' } : {}) } : { response_type: 'code', access_type: 'offline', prompt: 'consent' }) }), id);
+  }
+  if (at === 'google/callback' && open) return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Cerino</title><script>
+const h = new URLSearchParams(location.hash.slice(1)), s = h.get('state') || '', q = s.endsWith('.q'), no = q ? '/#google-later' : '/#google-nej';
+history.replaceState(null, '', location.pathname);
+if (!h.get('access_token')) location.replace(no); else fetch('/api/google/token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: h.get('access_token'), state: s }) }).then(r => location.replace(r.ok ? (q ? '/#google-quiet' : '/#google') : no), () => location.replace(no));
+</script>`, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+  if (at === 'google/token' && open && req.method === 'POST') {
+    const b = await req.json(); if (!sid || cut(b.state, 60).replace(/\.q$/, '') !== sid || !/^[\w.~+/=-]{20,3000}$/.test(b.token || '')) return J({ error: 'Continue with Google again' }, 401);
+    const j = await pack(b.token); if (!j.archiveJobId) { console.log('google', j.error?.message); return J({ error: 'Google did not start the export' }, 502); }
+    await acc(env, sid).put({ token: b.token, refresh: null, timed: j.accessType === 'ACCESS_TYPE_TIME_BASED', job: j.archiveJobId, last: Date.now() }); return J({ ok: 1 });
   }
   if (at === 'google/callback') {
     if (!sid || u.searchParams.get('state') !== sid || !u.searchParams.get('code')) return go('/#google-nej', '');
@@ -137,7 +148,7 @@ const google = async (req, env, u, at) => {
   const box = sid && acc(env, sid), o = box && await box.read(); if (!o) return J({ error: 'Continue with Google again' }, 401);
   if (at === 'google/out' && req.method === 'POST') { await fetch((base || 'https://oauth2.googleapis.com') + '/revoke', { method: 'POST', body: new URLSearchParams({ token: o.refresh || o.token }) }).catch(() => {}); await box.drop(); return new Response(null, { status: 204, headers: { 'set-cookie': 'gi=; Path=/api; Max-Age=0' } }); }
   if (at === 'google/again' && req.method === 'POST') {
-    if (o.job) return J({ state: 'waiting' }); if (!o.refresh) return J({ state: 'once' }); if (Date.now() - o.last < DAY) return J({ state: 'fresh' }); // Google allows one export a day
+    if (o.job) return J({ state: 'waiting' }); if (!o.refresh && !o.timed) return J({ state: 'once' }); if (Date.now() - o.last < DAY) return J({ state: 'fresh' }); if (!o.refresh) return J({ state: 'login' }); // Google allows one export a day
     const t = await token({ refresh_token: o.refresh, grant_type: 'refresh_token' }); if (!t.access_token) { await box.put({ refresh: null }); return J({ state: 'once' }); }
     const j = await pack(t.access_token); await box.put({ last: Date.now(), ...(j.archiveJobId ? { token: t.access_token, job: j.archiveJobId } : {}) }); return J({ state: j.archiveJobId ? 'waiting' : 'fresh' });
   }
@@ -147,8 +158,8 @@ const google = async (req, env, u, at) => {
     if (j.state === 'IN_PROGRESS') return J({ state: 'waiting' });
     if (j.state !== 'COMPLETE' || !j.urls?.length) { await box.put({ job: null }); return J({ error: 'Google could not pack your places. Try again.' }, 502); }
     const z = await fetch(j.urls[0]); if (!z.ok) return J({ error: 'The file from Google could not be fetched' }, 502);
-    const body = await z.arrayBuffer(); await box.put({ job: null, token: null });
-    if (!o.refresh) await fetch((base || 'https://oauth2.googleapis.com') + '/revoke', { method: 'POST', body: new URLSearchParams({ token: o.token }) }).catch(() => {});
+    const body = await z.arrayBuffer(); await box.put({ job: null, token: o.timed ? o.token : null });
+    if (!o.refresh && !o.timed) await fetch((base || 'https://oauth2.googleapis.com') + '/revoke', { method: 'POST', body: new URLSearchParams({ token: o.token }) }).catch(() => {});
     return new Response(body, { headers: { 'content-type': 'application/zip', 'cache-control': 'no-store' } });
   }
   return J({ error: 'Not found' }, 404);
