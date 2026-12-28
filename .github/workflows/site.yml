@@ -14,6 +14,8 @@ jobs:
         with: { ref: main }
       - name: Add the picture links
         run: git fetch --depth 1 origin photos && mkdir -p public/photos && git archive FETCH_HEAD | tar x -C public/photos || echo "No picture links yet"
+      - name: Give every version its own number, so phones never show an old one
+        run: sed -i -E "s/(src|href)=\"([a-z]+\.(js|css))\"/\1=\"\2?v=${GITHUB_SHA::8}\"/g" public/index.html && grep -c "?v=" public/index.html
       - uses: actions/upload-pages-artifact@v3
         with: { path: public }
       - id: d
