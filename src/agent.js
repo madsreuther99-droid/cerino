@@ -54,7 +54,7 @@ export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = 
       const right = okDay || onDay, open = new Set(all.filter(o => !o.off).flatMap(o => [o.t, ...(o.o || [])]).map(clock).filter(Boolean)), times = [...new Set((a.times || []).map(clock).filter(t => open.has(t)))].sort();
       if (times.length && right) return { k: 'ok', times }; if (!(a.times || []).length && (right || all.some(o => o.off && (o.d?.startsWith(date) || o.t === String(day))))) return { k: 'ok', times: [] };
       done.push('said done, but the date or the times were not on the page'); continue; }
-    const o = byId(a.id); if (!o) { done.push('used the id ' + a.id + ', which is not on the page'); if (!all.length) await wait(1500); continue; } if (NEVER.test(o.t)) return { k: 'none' };
+    const o = byId(a.id); if (o && (a.do === 'select' && o.k !== 'select' || a.do === 'type' && !o.k.startsWith('input'))) { a.do = 'click'; delete a.value; } if (!o) { done.push('used the id ' + a.id + ', which is not on the page'); if (!all.length) await wait(1500); continue; } if (NEVER.test(o.t)) return { k: 'none' };
     if (a.do === 'type' && (!/date|number|text|tel/.test(o.k) || /mail|name|phone|tel|comment|message/i.test((o.n || '') + o.t) || !/^[\d\s./-]{1,12}$/.test(String(a.value || '')))) { done.push('may not write there'); continue; }
     if (a.do === 'click' && o.k === '' && clock(o.t) && o.t.length < 9) { done.push('a time was visible, times must be read and not pressed'); continue; }
 if (a.do === 'click' && /^0?\d{1,2}$/.test(o.t.trim())) { const M = monthsIn(text); onDay = +o.t === day && M.has(D.getUTCMonth()) && M.size === 1; }
