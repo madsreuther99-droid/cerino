@@ -57,6 +57,7 @@ export class Place extends DurableObject {
   }
   async slots(o) { await this.ctx.storage.setAlarm(Date.now() + 9e5); return this.kept(`s:${o.date} ${o.time} ${o.pax}`, 18e4, () => slots(this.env, o)); }
   async link(site) { return this.kept('og', v => (v ? 30 : 3) * 864e5, () => ogOf(this.env, site)); }
+  async guess(n, c, cc) { return this.kept('gs', v => (v ? 60 : 14) * 864e5, () => siteOf(this.env, n, c, cc)); }
   async alarm() { const l = await this.ctx.storage.list({ prefix: 's:' }), old = [...l].filter(([, v]) => v.end < Date.now()).map(([k]) => k); for (let i = 0; i < old.length; i += 100) await this.ctx.storage.delete(old.slice(i, i + 100)); if (old.length < l.size) await this.ctx.storage.setAlarm(Date.now() + 9e5); }
 }
 // Messages straight to the phone. The push only wakes the phone, which then fetches the text here
@@ -115,6 +116,8 @@ export class Import extends DurableObject {
   async put(o) { await this.ctx.storage.put('o', { ...(await this.read()), ...o }); await this.ctx.storage.setAlarm(Date.now() + 180 * DAY); }
   async read() { return this.ctx.storage.get('o'); }
   async drop() { await this.ctx.storage.deleteAlarm(); await this.ctx.storage.deleteAll(); }
+  async pack(t, sid) { const n = Math.ceil(t.length / 4e5); for (let i = 0; i < n; i++) await this.ctx.storage.put('p' + i, t.slice(i * 4e5, (i + 1) * 4e5)); await this.ctx.storage.put('m', { n, sid, until: Date.now() + 36e5 }); await this.ctx.storage.setAlarm(Date.now() + 36e5); }
+  async unpack() { const m = await this.ctx.storage.get('m'); if (!m || Date.now() > m.until) return null; let t = ''; for (let i = 0; i < m.n; i++) t += await this.ctx.storage.get('p' + i); await this.drop(); return { t, sid: m.sid }; }
   async alarm() { await this.ctx.storage.deleteAll(); }
 }
 const google = async (req, env, u, at) => {
@@ -168,22 +171,47 @@ if (!h.get('access_token')) location.replace(no); else fetch('/api/google/token'
 // Finding the place and its photo names is free at Google. Each picture counts, and the first 1,000 a month are free
 const gp = (env, path, mask, body) => fetch((env.PLACES_BASE || 'https://places.googleapis.com') + '/v1/' + path, { method: body ? 'POST' : 'GET', headers: { 'x-goog-api-key': env.GOOGLE_PLACES_KEY, ...(mask ? { 'x-goog-fieldmask': mask } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) }).then(async r => r.ok ? r.json() : Promise.reject(new Error('Google photos answered ' + r.status)));
 // First the picture the restaurant itself shows when its page is shared. That link is found once and serves everyone. Google Maps fills in the rest
-const ogOf = async (env, site) => { try {
-  const u = new URL(site); if (u.protocol !== 'https:' || !/\.[a-z]{2,}$/i.test(u.hostname) || /^(www\.)?google\./.test(u.hostname)) return null;
-  const r = await fetch(env.SITE_BASE || u.href, { headers: { accept: 'text/html', 'user-agent': 'Cerino (link preview)' }, signal: AbortSignal.timeout(6000) }), t = (await r.text()).slice(0, 300000);
-  const m = t.match(/<meta[^>]+(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image)["'][^>]*>/i)?.[0].match(/content=["']([^"']+)/i)?.[1]; if (!m) return null;
-  const x = new URL(m.replace(/&amp;/g, '&'), u.href); return x.protocol === 'https:' && !/logo|favicon|icon\b/i.test(x.pathname) ? { url: x.href, by: u.hostname.replace(/^www\./, ''), at: u.origin } : null;
-} catch { return null; } };
+const flat = t => String(t || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/ø/g, 'o').replace(/æ/g, 'ae').replace(/ß/g, 'ss');
+const page = async (env, href, ms = 6000) => { const u = new URL(href); if (u.protocol !== 'https:' || !/\.[a-z]{2,}$/i.test(u.hostname) || /^(www\.)?(google|facebook|instagram|tripadvisor)\./.test(u.hostname)) return null;
+  const r = await fetch(env.SITE_BASE || u.href, { headers: { accept: 'text/html', 'user-agent': 'Cerino (link preview; +https://github.com/madsreuther99-droid/cerino)' }, signal: AbortSignal.timeout(ms) }); if (!r.ok || !/html/.test(r.headers.get('content-type') || 'html')) return null; return { u: env.SITE_BASE ? u : new URL(r.url || u.href), t: (await r.text()).slice(0, 250000) }; };
+// Every page gives several pictures. They get points for food and rooms, size and shape, and logos, banners and small ones lose
+const BADP = /logo|favicon|icon|sprite|badge|award|placeholder|avatar|flag|payment|\.svg|\.gif|pixel|captcha|loader|qr-?code|gift|voucher|gavekort|map[-_.]/i, GOODP = /food|dish|plate|menu|cuisine|kitchen|chef|cook|dining|interior|restaurant|table|bar\b|cocktail|wine|dessert|pasta|pizza|meat|fish|oyster|steak|burger|sushi|taco|bread|coffee|terrace|mad\b|ret(ter)?\b|plato|comida|sala|cocina|plat|cuisine|salle|piatt|sala|gericht/i;
+const cands = ({ u, t }) => { const L = [], add = (c, w, alt) => { try { const x = new URL(String(c).trim().replace(/&amp;/g, '&').replace(/&quot;/g, '').replace(/\\\//g, '/'), u.href); if (x.protocol === 'http:') x.protocol = 'https:'; const p = decodeURIComponent(x.pathname) + ' ' + (alt || ''); if (x.protocol !== 'https:' || x.href.length > 700 || BADP.test(p) || L.some(y => y.url === x.href)) return; L.push({ url: x.href, s: w + (GOODP.test(p) ? 2 : 0) + (/team|staff|portrait|press|event|people|job|banner|header-bg|pattern|texture|background/i.test(p) ? -1.5 : 0) }); } catch {} };
+  for (const m of t.matchAll(/<meta[^>]+(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image)["'][^>]*>/gi)) add(m[0].match(/content=["']([^"']+)/i)?.[1], 2);
+  const ld = t.match(/"image"\s*:\s*(?:\[\s*)?(?:\{[^}]{0,200}"url"\s*:\s*)?"((?:https:)?[^"]{8,500})"/); if (ld) add(ld[1], 1.5);
+  const big = v => { const S = v.split(/,\s+/).map(x => x.trim().split(/\s+/)).filter(x => /^\d+w$/.test(x[1] || '')); return S.length ? (S.filter(x => parseInt(x[1]) <= 1500).sort((a, b) => parseInt(b[1]) - parseInt(a[1]))[0] || S[0])[0] : v.trim().split(/\s/)[0]; };
+  let n = 0; for (const m of t.matchAll(/<(?:img|source)\b[^>]{8,3000}>/gi)) { if (++n > 40) break; const g = k => m[0].match(new RegExp('\\s' + k + '=["\']([^"\']+)', 'i'))?.[1], v = g('data-srcset') || g('srcset') || g('data-src') || g('src'); if (v && !/^data:/.test(v) && !(+g('width') && +g('width') < 300)) add(big(v), n < 6 ? 1 : .5, g('alt')); }
+  n = 0; for (const m of t.matchAll(/url\((?:&quot;|["'])?([^)"']{6,400}?\.(?:jpe?g|webp|avif)[^)"']*)/gi)) { if (++n > 10) break; add(m[1], .8); }
+  return L.sort((a, b) => b.s - a.s).slice(0, 5); };
+const sizeOf = b => { const d = new DataView(b.buffer, b.byteOffset, b.byteLength), n = b.length; if (n < 32) return null;
+  if (d.getUint16(0) === 0xffd8) { for (let i = 2; i + 9 < n;) { if (b[i] !== 255) { i++; continue; } const m = b[i + 1]; if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return [d.getUint16(i + 7), d.getUint16(i + 5), .035]; if (m === 255) { i++; continue; } i += 2 + d.getUint16(i + 2); } return null; }
+  if (d.getUint32(0) === 0x89504e47) return [d.getUint32(16), d.getUint32(20), .5]; // a photo saved as PNG is heavy, a logo is light
+  if (d.getUint32(0) === 0x52494646 && d.getUint32(8) === 0x57454250) { const k = String.fromCharCode(...b.slice(12, 16)); if (k === 'VP8X') return [1 + (b[24] | b[25] << 8 | b[26] << 16), 1 + (b[27] | b[28] << 8 | b[29] << 16), .018]; if (k === 'VP8 ') return [d.getUint16(26, true) & 16383, d.getUint16(28, true) & 16383, .018]; const x = d.getUint32(21, true); return [(x & 16383) + 1, (x >> 14 & 16383) + 1, .018]; }
+  for (let i = 4; i + 16 < Math.min(n, 2000); i++) if (d.getUint32(i) === 0x69737065) return [d.getUint32(i + 8), d.getUint32(i + 12), .01]; return null; };
+const look = async c => { try { const r = await fetch(c.url, { headers: { range: 'bytes=0-65535', accept: 'image/webp,image/*' }, signal: AbortSignal.timeout(5000) }); if (!r.ok) return null; const all = +(r.headers.get('content-range') || '').split('/')[1] || (r.status === 200 ? +r.headers.get('content-length') : 0) || 0, rd = r.body.getReader(), P = []; let n = 0; while (n < 65536) { const { done, value } = await rd.read(); if (done) break; P.push(value); n += value.length; } rd.cancel().catch(() => {});
+  const b = new Uint8Array(n); let o = 0; for (const p of P) { b.set(p, o); o += p.length; } const z = sizeOf(b); if (!z) return null; const [w, h, min] = z, a = w / h; if (w < 480 || h < 320) return null;
+  return { ...c, s: +(c.s + Math.min(2.5, w / 600) + (a > .6 && a < 2 ? 1 : a > 2.6 ? -3 : 0) + (all && all / (w * h) < min ? -5 : 1)).toFixed(1) }; } catch { return null; } };
+const picIn = async (env, p) => { const L = cands(p); if (env.SITE_BASE) return L[0] || null; return (await Promise.all(L.map(look))).filter(x => x && x.s > 2).sort((a, b) => b.s - a.s)[0] || null; };
+const cred = (p, x) => ({ url: x.url, s: x.s, by: p.u.hostname.replace(/^www\./, ''), at: p.u.origin });
+const ogOf = async (env, site) => { try { const p = await page(env, site), x = p && await picIn(env, p); return x ? cred(p, x) : null; } catch { return null; } };
+// No website on file: try the addresses a restaurant would pick, and only trust a page that carries both its name and its city
+const siteOf = async (env, name, city, cc) => {
+  const w = flat(name).replace(/\s*[|/(–•].*$/, '').replace(/&/g, ' and ').replace(/['’`.]/g, '').split(/[^a-z0-9]+/).filter(Boolean); if (!w.length || !city || w.join('').length < 3) return null;
+  const a = w.join(''), h = w.join('-'), c = flat(city).replace(/[^a-z]/g, ''), tl = { gb: ['co.uk', 'com'], us: ['com'], dk: ['dk', 'com'], es: ['com', 'es'], fr: ['fr', 'com'], it: ['it', 'com'], de: ['de', 'com'], se: ['se', 'com'], no: ['no', 'com'], pt: ['pt', 'com'], nl: ['nl', 'com'] }[cc] || ['com', ...(/^[a-z]{2}$/.test(cc) ? [cc] : [])];
+  const H = [...new Set([...tl.map(t => a + '.' + t), ...tl.map(t => 'restaurant' + a + '.' + t), ...(h !== a ? tl.map(t => h + '.' + t) : []), a + c + '.com', a + 'restaurant.com', a + 'bar.com'])].slice(0, 9);
+  const R = await Promise.all(H.map(x => page(env, 'https://' + x + '/', 5000).catch(() => null))), ok = R.find(p => { if (!p) return false; const f = flat(p.t), ti = flat((p.t.match(/<title[^>]*>([^<]*)/i) || [])[1] + ' ' + ((p.t.match(/og:(?:title|site_name)["'][^>]*content=["']([^"']+)/i) || [])[1] || '')).replace(/[^a-z0-9]/g, ''); return ti.includes(a) && f.replace(/[^a-z]/g, '').includes(c) && /menu|restaur|reserv|book|bar|caf|food|wine|vin|carta|spise|kitchen|cocina|cuisine/.test(f) && !/domain (is )?for sale|buy this domain/.test(f); });
+  if (!ok) return null; const x = await picIn(env, ok); return { site: ok.u.origin, ...(x ? cred(ok, x) : {}) }; };
 const imgs = async (env, q) => {
   const n = Math.min(5, Math.max(1, +q.n || 1)), out = []; let pid = /^[\w-]{10,300}$/.test(q.pid || '') ? q.pid : null;
-  if (/^https:\/\//.test(q.site || '')) { const o = await at1(env, 'site|' + cut(q.site, 600)).link(cut(q.site, 600)); if (o) out.push(o); }
+  if (/^https:\/\//.test(q.site || '')) { const o = await at1(env, 'site3|' + cut(q.site, 600)).link(cut(q.site, 600)); if (o) out.push(o); }
+  let site; if (!q.site && q.name && q.city) { const o = await at1(env, 'guess|' + flat(q.name) + '|' + flat(q.city)).guess(cut(q.name, 120), cut(q.city, 80), cut(q.cc, 2)); if (o) { site = o.site; if (o.url) out.push({ url: o.url, s: o.s, by: o.by, at: o.at }); } }
   if (out.length < n && env.GOOGLE_PLACES_KEY && q.q) try {
     const lat = +q.lat, lon = +q.lon;
     if (!pid) pid = (await gp(env, 'places:searchText', 'places.id', { textQuery: cut(q.q, 200), pageSize: 1, ...(q.lat && Number.isFinite(lat) && Number.isFinite(lon) ? { locationBias: { circle: { center: { latitude: lat, longitude: lon }, radius: 300 } } } : {}) })).places?.[0]?.id || null;
     const P = pid ? (await gp(env, 'places/' + pid, 'id,photos')).photos || [] : [];
     for (const p of P.slice(0, n - out.length)) { const j = await gp(env, p.name + '/media?maxWidthPx=640&skipHttpRedirect=true'), a = p.authorAttributions?.[0]; if (/^https:/.test(j.photoUri || '')) out.push({ url: j.photoUri, by: cut(a?.displayName, 60), at: /^(https:)?\/\//.test(a?.uri || '') ? a.uri.replace(/^\/\//, 'https://') : '' }); }
   } catch (e) { console.log('photo', e.message); }
-  return { pid, l: out };
+  return { pid, l: out, ...(site ? { site } : {}) };
 };
 // A shared Google Maps list, read fresh each time. Google has not documented the format, so this can break if they change it
 const listOf = async (env, q) => {
@@ -261,13 +289,14 @@ export default {
     const u = new URL(req.url), q = Object.fromEntries(u.searchParams), at = u.pathname.replace('/api/', '');
     if (!u.pathname.startsWith('/api/')) { if (env.ASSETS) return env.ASSETS.fetch(req); // without its own files the server shows the GitHub Pages copy
       const r = await fetch((env.SITE || 'https://madsreuther99-droid.github.io/cerino') + u.pathname, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', cf: { cacheTtl: 60 } }), h = new Headers(r.headers); h.delete('set-cookie'); if (u.pathname === '/sw.js') h.set('cache-control', 'no-cache'); return new Response(r.body, { status: r.status, headers: h }); }
-    if (+req.headers.get('content-length') > 900000) return J({ error: 'Too large' }, 413);
+    if (+req.headers.get('content-length') > (at === 'move' ? 6e6 : 900000)) return J({ error: 'Too large' }, 413);
     try {
       if (at.startsWith('google/')) return await google(req, env, u, at);
       const dir = env.DIRECTORY.get(env.DIRECTORY.idFromName('top')), prof = c => env.PROFILE.get(env.PROFILE.idFromName(c));
       if (req.method !== 'GET' && env.LIMIT && !env.CHEF_FAST && !(await env.LIMIT.limit({ key: req.headers.get('cf-connecting-ip') || 'x' })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429);
       if (at === 'top') return J({ l: await dir.top() });
       if (at === 'list') { if (env.LIMIT && !(await env.LIMIT.limit({ key: 'l' + (req.headers.get('cf-connecting-ip') || 'x') })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429); return J(await listOf(env, q)); }
+      if (at === 'imgs' && req.method === 'POST') { const b = await req.json(); if (!Array.isArray(b.l) || b.l.length > 20) return J({ error: 'Invalid' }, 400); return J({ l: await Promise.all(b.l.map(async x => { try { const r = await imgs({ ...env, GOOGLE_PLACES_KEY: '' }, { n: 1, site: cut(x?.site, 600), name: cut(x?.name, 120), city: cut(x?.city, 80), cc: cut(x?.cc, 2) }); return { ...(r.l[0] || {}), ...(r.site ? { site: r.site } : {}) }; } catch { return null; } })) }); }
       if (at === 'img') return J(await imgs(env, q));
       const v = at.match(/^profile\/(\w{16,32})(\/follow|\/followers)?$/);
       if (v) {
@@ -303,6 +332,15 @@ export default {
       if (bl && req.method === 'PUT') { const p = await prof(bl[1]).verify(); if (!p) return J({ error: 'Not found' }, 404); await dir.set(bl[1], p); return J({ ok: 1 }); }
       if (bl && req.method === 'DELETE') { await dir.block(bl[1]); return J({ ok: 1 }); }
       if (at === 'caps') return J({ tables: !!env.SERPAPI_KEY, agent: !!env.ANTHROPIC_API_KEY, google: !!env.GOOGLE_CLIENT_ID, photos: !!env.GOOGLE_PLACES_KEY });
+      // Moves a collection and its Google login to another phone. The link works once and for one hour
+      if (at === 'move' && req.method === 'POST') {
+        const t = await req.text(); if (t.length > 6e6) return J({ error: 'The collection is too big to move' }, 413); const b = JSON.parse(t); if (!Array.isArray(b.l) || !b.l.length) return J({ error: 'There is nothing to move' }, 400);
+        const c = crypto.randomUUID(); await acc(env, 'move-' + c).pack(t, sidOf(req) || ''); return J({ code: c });
+      }
+      if (at.startsWith('move/') && req.method === 'POST') {
+        const c = at.slice(5); if (!/^[\w-]{36}$/.test(c)) return J({ error: 'Not found' }, 404); const o = await acc(env, 'move-' + c).unpack(); if (!o) return J({ error: 'This link has been used or is too old' }, 404);
+        return new Response(o.t, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...(o.sid ? { 'set-cookie': `gi=${o.sid}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=${180 * 86400}${u.protocol === 'https:' ? '; Secure' : ''}` } : {}) } });
+      }
       if (at === 'inbox') return /^[\w-]{12,60}$/.test(q.t || '') ? J({ l: await env.INBOX.get(env.INBOX.idFromName(q.t)).take() }) : J({ error: 'Invalid' }, 400);
       if (at === 'push' && req.method === 'GET') return J({ key: (await dir.keys()).pub });
       if (at === 'slots') {

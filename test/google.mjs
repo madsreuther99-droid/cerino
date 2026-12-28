@@ -20,6 +20,8 @@ try {
   assert.equal((await (await post('again', {}, ck)).json()).state, 'fresh');
   const q = await f('start?quiet=1', { headers: { cookie: ck } }), qs = new URL(q.headers.get('location')).searchParams; assert.equal(qs.get('prompt'), 'none'); assert.equal(qs.get('state'), st + '.q');
   assert.equal((await post('token', { token: T, state: st + '.q' }, ck)).status, 200);
+  const M = 'http://127.0.0.1:8794/api/move', big = { l: Array.from({ length: 5000 }, (_, i) => ({ name: 'Plads ø ' + i, address: 'x'.repeat(150) })), g: '1' }, mv = (p, o) => fetch(M + p, { method: 'POST', headers: { cookie: ck }, ...o });
+  const { code } = await (await mv('', { body: JSON.stringify(big) })).json(), got = await fetch(M + '/' + code, { method: 'POST' }); assert.deepEqual(await got.json(), big); assert.match(got.headers.get('set-cookie'), new RegExp(ck)); assert.equal((await fetch(M + '/' + code, { method: 'POST' })).status, 404); assert.equal((await mv('', { body: '{"l":[]}' })).status, 400);
   assert.equal((await post('out', {}, ck)).status, 204); assert.equal(revoked, 1);
   console.log('Google login without a secret passed');
 } catch (e) { console.error(e); process.exitCode = 1; } finally { try { process.kill(-w.pid); } catch {} g.close(); g.closeAllConnections(); }
