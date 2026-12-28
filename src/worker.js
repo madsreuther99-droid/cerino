@@ -248,7 +248,8 @@ const place = p => ({ name: cut(p.name, 90), city: cut(p.city, 80), address: cut
 export default {
   async fetch(req, env) {
     const u = new URL(req.url), q = Object.fromEntries(u.searchParams), at = u.pathname.replace('/api/', '');
-    if (!u.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
+    if (!u.pathname.startsWith('/api/')) { if (env.ASSETS) return env.ASSETS.fetch(req); // without its own files the server shows the GitHub Pages copy
+      const r = await fetch((env.SITE || 'https://madsreuther99-droid.github.io/cerino') + u.pathname, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', cf: { cacheTtl: 60 } }), h = new Headers(r.headers); h.delete('set-cookie'); if (u.pathname === '/sw.js') h.set('cache-control', 'no-cache'); return new Response(r.body, { status: r.status, headers: h }); }
     if (+req.headers.get('content-length') > 900000) return J({ error: 'Too large' }, 413);
     try {
       if (at.startsWith('google/')) return await google(req, env, u, at);
