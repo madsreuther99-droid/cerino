@@ -39,7 +39,7 @@ const FREE = {
     return j.filter(d => d.date === o.date).flatMap(d => d.shifts || []).filter(s => !s.closed && !s.marked_as_full).flatMap(s => s.shift_slots || []).filter(t => !t.closed && !t.marked_as_full && t.possible_guests?.includes(o.pax) && !(t.bookable_to < now)).map(t => t.name); } };
 const bookUrl = (b, o) => b.p === 'sevenrooms' ? `https://www.sevenrooms.com/reservations/${b.id}?` + new URLSearchParams({ date: o.date, party_size: o.pax, start_time: o.time }) : b.p === 'zenchef' ? 'https://bookings.zenchef.com/results?' + new URLSearchParams({ rid: b.id, pax: o.pax, day: o.date }) : /^https:/.test(b.u || b.id || '') ? b.u || b.id : b.p ? o.web2 || '' : '';
 const siteFree = async (env, o) => { let web = /^https:\/\//.test(o.web || '') ? cut(o.web, 600) : ''; if (!web && o.name && o.city) web = (await at1(env, 'guess2|' + flat(o.name) + '|' + flat(o.city)).guess(cut(o.name, 120), cut(o.city, 80), cut(o.cc, 2)))?.site; if (!web) return { p: '', k: 'nosite' };
-  const b = await at1(env, 'book|' + web).book(web); if (!FREE[b.p]) return { p: b.p || '', k: b.k || '', web, u: bookUrl(b, { ...o, web2: web }) };
+  const b = await at1(env, 'book|' + web).book(web); if (!FREE[b.p]) return { p: b.p || '', k: b.k || '', web, u: b.k === 'unread' ? web : bookUrl(b, { ...o, web2: web }) };
   let F; try { F = await FREE[b.p](env, b.id, o); } catch (e) { return { p: b.p, web, u: bookUrl(b, o), err: cut(e.message, 80) }; } const t = [...new Set(F)].filter(x => /^\d\d:\d\d$/.test(x) && Math.abs(mm(x) - mm(o.time)) <= 120).sort(); return { p: b.p, web, slots: t.map(time => ({ time, link: bookUrl(b, { ...o, time }) })) }; };
 const slots = async (env, o) => {
   const own = await siteFree(env, o).catch(e => ({ p: '', err: cut(e.message, 80) })); if (own?.slots || o.own || !env.SERPAPI_KEY) return { place: null, slots: own?.slots || null, p: own?.p || '', ...(own?.err ? { err: own.err } : {}), ...(own?.u ? { u: own.u } : {}), ...(own?.k ? { k: own.k } : {}), ...(own?.web && !o.web ? { web: own.web } : {}) };
@@ -77,7 +77,7 @@ export class Place extends DurableObject {
   // What guests saw themselves on a booking page that machines cannot read. It helps everyone for a short while
   async saw(o) { await this.ctx.storage.put('t:' + o.date + ' ' + o.pax, { ok: o.ok, time: o.time, at: Date.now() }); }
   async slots(o) { await this.ctx.storage.setAlarm(Date.now() + 9e5); const t = await this.ctx.storage.get('t:' + o.date + ' ' + o.pax), r = await this.look(o); return !r.slots && t && Date.now() - t.at < 18e5 && Math.abs(mm(t.time) - mm(o.time)) <= 90 ? { ...r, seen: t } : r; }
-  async look(o) { return this.kept(`s:${o.own || ''}${o.date} ${o.time} ${o.pax}`, 18e4, () => slots(this.env, o)); }
+  async look(o) { return this.kept(`s2:${o.own || ''}${o.date} ${o.time} ${o.pax}`, 18e4, () => slots(this.env, o)); }
   // A shared list, kept so that one person's visit to Google serves everyone who follows it
   async shelve(o) { const old = await this.rawShelf(); if (old && old.l.length > 9) { const h = new Set(o.l.map(x => x.name)); if (old.l.filter(x => h.has(x.name)).length < old.l.length * .5) return false; }
     for (const r of o.l) if (r.lat != null) { const t = town(r.lat, r.lon); if (t) { r.city ||= t[0]; r.cc = t[1]; } }
@@ -471,6 +471,8 @@ export default {
       }
       if (at === 'saw' && req.method === 'POST') { const b = await req.json(); if (env.LIMIT && !(await env.LIMIT.limit({ key: 's' + (req.headers.get('cf-connecting-ip') || 'x') })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429); if (!b.name || !DATE.test(b.date) || !TIME.test(b.time)) return J({ error: 'Invalid' }, 400); await at1(env, key(cut(b.name, 120) + ' ' + cut(b.city, 80))).saw({ ok: !!b.ok, date: b.date, time: b.time, pax: Math.min(20, Math.max(1, +b.pax || 2)) }); return J({ ok: 1 }); }
       // Looks up which booking system each site uses, ahead of time, so a check later is one quick question
+      // What Cerino can read about booking on a website, for anyone who wants to see why a place gets the status it gets
+      if (at === 'book') { if (env.LIMIT && !(await env.LIMIT.limit({ key: 'b' + (req.headers.get('cf-connecting-ip') || 'x') })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429); const L = (url.searchParams.get('site') || '').split(',').filter(x => /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(x)).slice(0, 12); return J(await Promise.all(L.map(async h => { const x = 'https://' + h + '/', b = await at1(env, 'book|' + x).book(x).catch(() => ({})); return [h, b.p, b.k || '', b.u || b.id || '', b.why || ''].join(' | '); }))); }
       if (at === 'warm' && req.method === 'POST') { const b = await req.json(); if (!Array.isArray(b.l) || b.l.length > 30) return J({ error: 'Invalid' }, 400); await Promise.all(b.l.filter(x => /^https:\/\//.test(x || '')).map(x => at1(env, 'book|' + cut(x, 600)).book(cut(x, 600)).catch(() => 0))); return J({ ok: 1 }); }
       // Many places at one time, each asked at its own booking system
       if (at === 'tables' && req.method === 'POST') {
