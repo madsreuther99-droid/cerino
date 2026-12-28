@@ -1,6 +1,0 @@
-OWNER_KEY=choose-a-long-code # your own key, no daily limit
-SERPAPI_KEY= # free tables, hours and photos from Google Maps
-GOOGLE_PLACES_KEY= # photos straight from Google Maps, 1,000 a month free
-ANTHROPIC_API_KEY= # the agent, critics, chefs and tours
-GOOGLE_CLIENT_ID= # Continue with Google
-GOOGLE_CLIENT_SECRET=

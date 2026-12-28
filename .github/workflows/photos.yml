@@ -5,6 +5,7 @@ on:
 permissions: { contents: write }
 jobs:
   collect:
+    if: github.repository == 'madsreuther99-droid/cerino'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:

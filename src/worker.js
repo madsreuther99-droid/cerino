@@ -287,7 +287,7 @@ export default {
         } else p = await o.read();
         return p ? J(p) : J({ error: 'This invitation no longer exists' }, 404);
       }
-      const boss = !!env.OWNER_KEY && req.headers.get('x-key') === env.OWNER_KEY;
+      const boss = !!env.OWNER_KEY && env.OWNER_KEY !== 'choose-a-long-code' && req.headers.get('x-key') === env.OWNER_KEY; // the sample code never counts
       const bl = at.match(/^top\/(\w{16,32})$/); if (bl && !boss) return J({ error: 'Not allowed' }, 403);
       if (bl && req.method === 'PUT') { const p = await prof(bl[1]).verify(); if (!p) return J({ error: 'Not found' }, 404); await dir.set(bl[1], p); return J({ ok: 1 }); }
       if (bl && req.method === 'DELETE') { await dir.block(bl[1]); return J({ ok: 1 }); }
