@@ -58,6 +58,7 @@ export class Place extends DurableObject {
       throw new Error('The agent took too long. Try again.');
     });
   }
+  async book(site) { return this.kept('book1', v => v.p ? 6048e5 : 1728e5, () => bookOf(this.env, site).catch(e => ({ p: '', why: cut(e.message, 60) }))); }
   async slots(o) { await this.ctx.storage.setAlarm(Date.now() + 9e5); return this.kept(`s:${o.date} ${o.time} ${o.pax}`, 18e4, () => slots(this.env, o)); }
   // A shared list, kept so that one person's visit to Google serves everyone who follows it
   async shelve(o) { const old = await this.rawShelf(); if (old && old.l.length > 9) { const h = new Set(o.l.map(x => x.name)); if (old.l.filter(x => h.has(x.name)).length < old.l.length * .5) return false; }
@@ -250,6 +251,19 @@ const siteOf = async (env, name, city, cc) => {
   const H = [...new Set([...tl.map(t => a + '.' + t), ...tl.map(t => 'restaurant' + a + '.' + t), ...(h !== a ? tl.map(t => h + '.' + t) : []), a + c + '.com', a + 'restaurant.com', a + 'bar.com', ...tl.slice(0, 1).map(t => 'www.' + a + '.' + t)])].slice(0, 12);
   const R = await Promise.all(H.map(x => page(env, 'https://' + x + '/', 5000).catch(() => null))), ok = R.find(p => { if (!p) return false; const f = flat(p.t), ti0 = flat((p.t.match(/<title[^>]*>([^<]*)/i) || [])[1] + ' ' + ((p.t.match(/og:(?:title|site_name)["'][^>]*content=["']([^"']+)/i) || [])[1] || '')).replace(/[^a-z0-9]/g, ''); const z = f.replace(/[^a-z]/g, ''); return ti0.includes(a) && (TOWN.find(x => x.includes(c)) || [c]).some(y => z.includes(y)) && /menu|restaur|reserv|book|bar|caf|food|wine|vin|carta|spise|kitchen|cocina|cuisine/.test(f) && !/domain (is )?for sale|buy this domain/.test(f); });
   if (!ok) return null; const x = await picSite(env, ok); return { site: ok.u.origin, ...(x ? cred(ok, x) : {}) }; };
+// Which booking system a restaurant uses, read from its own website
+const BOOKS = [
+  ['sevenrooms', /sevenrooms\.com\/(?:[a-z]{2}\/)?(?:reservations|explore|landing)\/([\w-]+)/i], ['sevenrooms', /venueId["']?\s*[:=]\s*["']([\w-]+)["'][\s\S]{0,400}sevenrooms|sevenrooms[\s\S]{0,900}?venueId["']?\s*[:=]\s*["']([\w-]+)["']/i],
+  ['zenchef', /zenchef\.com\/[^"'\s<>]*?[?&;]rid=(\d+)/i], ['zenchef', /data-restaurant=["'](\d{5,7})["']/i], ['formitable', /formitable\.com\/[^"'\s<>]*?\/([0-9a-f]{8})\b/i], ['formitable', /data-restaurant=["']([0-9a-f]{8})["']/i],
+  ['dinnerbooking', /dinnerbooking\.com\/[^"'\s<>]*?\/(\d{2,6})\b/i], ['easytable', /(?:easytable\.com|easytablebooking\.com)\/[^"'\s<>]*?[?&;]id=(\w+)/i], ['superb', /(https?:\/\/[^"'\s<>]*superb(?:experience|\.community)[^"'\s<>]*)/i],
+  ['covermanager', /covermanager\.com\/(?:reserve|reservation)\/module_restaurant\/([\w-]+)/i], ['resdiary', /resdiary\.com\/(?:widget|restaurant|w)\/(?:Standard\/)?([\w-]+)/i], ['tock', /exploretock\.com\/([\w-]+)/i], ['resy', /resy\.com\/cities\/([\w-]+\/(?:venues\/)?[\w-]+)/i],
+  ['opentable', /opentable\.[a-z.]+\/(?:r\/|restref\/client\/?\?[^"']*?rid=|widget\/reservation\/[^"']*?rid=)([\w-]+)/i], ['thefork', /(?:thefork|lafourchette|eltenedor)\.[a-z.]+\/([^"'\s<>]+)/i], ['tablein', /tablein\.com\/([^"'\s<>]+)/i], ['quandoo', /quandoo\.[a-z.]+\/([^"'\s<>]+)/i], ['guestplan', /guestplan\.com\/([^"'\s<>]*)/i], ['guestonline', /guestonline\.[a-z]+\/([^"'\s<>]+)/i], ['designmynight', /designmynight\.com\/([^"'\s<>]+)/i], ['tablecheck', /tablecheck\.com\/([^"'\s<>]+)/i], ['bookatable', /bookatable\.[a-z.]+\/([^"'\s<>]+)/i], ['resos', /resos\.com\/([^"'\s<>]+)/i], ['octotable', /octotable\.com\/([^"'\s<>]+)/i], ['overfull', /overfull\.[a-z]+\/([^"'\s<>]+)/i], ['tableo', /tableo\.com\/([^"'\s<>]+)/i], ['mozrest', /mozrest\.com\/([^"'\s<>]+)/i], ['tablepath', /tablepath\.com\/([^"'\s<>]+)/i], ['collins', /collinsbookings\.com\/([^"'\s<>]+)/i]];
+const BOOKW = /reserv|r[ée]serv|prenot|book|bestil|bord\b|table|mesa|taula|tisch/i;
+const bookIn = t => { const x = t.replace(/\\\//g, '/').replace(/&amp;/g, '&').replace(/%2F/gi, '/'); for (const [p, re] of BOOKS) { const m = x.match(re); if (m) return { p, id: cut(m[1] || m[2], 300) }; } return null; };
+const bookOf = async (env, site) => { const p = await page(env, site); if (!p) return { p: '', why: 'no page' }; let b = bookIn(p.t); if (b) return b; const S = new Set, X = new Set;
+  for (const m of p.t.matchAll(/<a\b[^>]*?href=["']([^"'#]+)["'][^>]*>([\s\S]{0,120}?)<\/a>/gi)) { if (!BOOKW.test(m[1] + ' ' + m[2].replace(/<[^>]*>/g, ''))) continue; try { const u = new URL(m[1].replace(/&amp;/g, '&'), p.u.href); if (!/^https?:$/.test(u.protocol)) continue; if (host2(u.hostname) === host2(p.u.hostname)) S.add(u.href.replace(/^http:/, 'https:')); else X.add(u.href); } catch {} }
+  for (const h of [...S].filter(h => h !== p.u.href).slice(0, 4)) { const y = await page(env, h, 5000).catch(() => null); b = y && bookIn(y.t); if (b) return b; }
+  const o = [...X].find(h => !/facebook|instagram|google|tripadvisor|booking\.com/.test(h)); return o ? { p: 'other', id: cut(o, 300) } : { p: '', why: S.size ? 'no system found' : 'no booking link' }; };
 const coverKey = (n, c) => 'cover|' + flat(n).replace(/[^a-z0-9]+/g, ' ').trim() + '|' + flat(c).replace(/[^a-z0-9]+/g, ' ').trim();
 const imgs = async (env, q) => {
   const n = Math.min(5, Math.max(1, +q.n || 1)), out = []; let pid = /^[\w-]{10,300}$/.test(q.pid || '') ? q.pid : null;
@@ -398,6 +412,11 @@ export default {
         const s = sidOf(req), who = s && (await acc(env, s).read())?.who; if (!who) return J({ error: 'Continue with Google' }, 401); const me = at1(env, 'me|' + who);
         if (req.method === 'GET') { const o = await me.loadMe(); if (u.searchParams.has('n')) return J({ n: o ? JSON.parse(o.t).l.length : 0 }); return o ? new Response(o.t, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-at': String(o.at) } }) : J({ l: [] }); }
         const t = await req.text(); if (t.length > 6e6) return J({ error: 'Too large' }, 413); const b = JSON.parse(t); if (!Array.isArray(b.l) || b.l.length > 12000) return J({ error: 'Invalid' }, 400); const at = await me.saveMe(t, +b.at || 0); return at ? J({ at }) : J({ error: 'Another device was first' }, 409);
+      }
+      // How many of the places in a login's collection can be checked, and through which system
+      if (at === 'books') {
+        const d = sidOf(req), who = d && (await acc(env, d).read())?.who, o = who && await at1(env, 'me|' + who).loadMe(); if (!o) return J({ error: 'Continue with Google' }, 401);
+        const L = JSON.parse(o.t).l, W = L.filter(r => /^https:/.test(r.web || r.booking || '')), n = +q.n || 0; return J({ all: L.length, web: W.length, l: (await Promise.all(W.slice(n, n + 40).map(async r => { const b = await at1(env, 'book|' + cut(r.booking || r.web, 600)).book(cut(r.booking || r.web, 600)); return [r.name, r.city, b.p || '-', cut(b.id || b.why, 120)].join(' | '); }))) });
       }
       if (at === 'move' && req.method === 'POST') {
         const t = await req.text(); if (t.length > 6e6) return J({ error: 'The collection is too big to move' }, 413); const b = JSON.parse(t); if (!Array.isArray(b.l) || !b.l.length) return J({ error: 'There is nothing to move' }, 400);
