@@ -184,7 +184,7 @@ const listOf = async (env, q) => {
   }
   if (!id) throw new Error('That is not a link to a shared Google Maps list');
   let why = ''; const read = async n => { const r = await fetch(`${b}/maps/preview/entitylist/getlist?authuser=0&hl=en&gl=dk&pb=!1m4!1s${id}!2e1!3m1!1e1!2e2!3e2!4i${n}!16b1`, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; Cerino/1.0; +https://github.com/madsreuther99-droid/cerino)', accept: '*/*', 'accept-language': 'en' } }); const t = await r.text(); if (r.ok) try { return JSON.parse(t.replace(/^\)\]\}'/, ''))[0]; } catch {} why = `${r.status} ${new URL(r.url || b).hostname} ${(r.headers.get('content-type') || '').split(';')[0]} ${(t.match(/<title>([^<]{0,60})/i) || [])[1] || t.length}`; return null; };
-  let d = await read(500); if (!Array.isArray(d)) throw new Error('Google did not open the list for the server (' + why + ').');
+  let d = await read(500); if (!Array.isArray(d)) throw Object.assign(new Error('Google turned the server away (' + why.slice(0, 3) + '). Get the list as a file instead.'), { list: id });
   const total = Number.isFinite(d[12]) ? d[12] : (d[8] || []).length; let L = d[8] || [];
   for (let i = 0; i < 4 && L.length < total; i++) { const e = await read(Math.min(12000, total + 1)); if (Array.isArray(e?.[8]) && e[8].length > L.length) L = e[8]; else await new Promise(f => setTimeout(f, 400 * (i + 1))); }
   const N = (v, m) => Number.isFinite(v) && Math.abs(v) <= m ? v : null;
@@ -333,6 +333,6 @@ export default {
         const j = await r.json(); return r.ok ? J({ content: j.content, stop: j.stop_reason }) : J({ error: cut(j.error?.message, 200) }, 502);
       }
       return J({ error: 'Not found' }, 404);
-    } catch (e) { return J({ error: cut(e.message, 200) }, 502); }
+    } catch (e) { return J({ error: cut(e.message, 200), ...(e.list ? { list: e.list } : {}) }, 502); }
   }
 };
