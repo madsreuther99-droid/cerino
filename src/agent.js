@@ -75,5 +75,5 @@ export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = 
 if (a.do === 'click' && /^0?\d{1,2}$/.test(o.t.trim())) { const M = monthsIn(text); onDay = +o.t === day && M.has(D.getUTCMonth()) && M.size === 1; }
     if (same) tried.set(o.t + o.n, 9); tried.set(o.t + o.n, (tried.get(o.t + o.n) || 0) + (/next|>|›|→|\+|\b(neste|næste|nästa|suivant|siguiente|avanti)\b/i.test(o.t) ? .3 : 1)); const ok = await ev(o.f, DO, [o.id, a.do, a.value ?? '']).catch(() => true); if (ok) way.push({ do: a.do, t: say(o.t || o.n), ...(a.value === undefined ? {} : { v: say(a.value) }) }); done.push(`${a.do} "${o.t || o.n || ''}"${a.value ? ' = ' + a.value : ''}${ok ? '' : ' failed'}`); await wait(1300);
   }
-  return { k: 'late' };
+  return { k: 'late', why: (Date.now() < end ? 'steps ' : 'time ') + done.slice(-2).join('; ').slice(0, 100) };
 };
