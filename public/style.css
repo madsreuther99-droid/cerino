@@ -77,3 +77,5 @@ dialog{border:0;padding:0;margin:auto;color:var(--ink);background:var(--bg)}dial
 @media(max-width:420px){.t3{grid-template-columns:1fr 1fr 1fr}.t3 input,.t3 select{padding-inline:8px}#topl li{grid-template-columns:30px minmax(0,1fr) auto}#topl .no{font-size:34px}#topl .fan .mb{width:52px}#topl .who{grid-template-columns:100px minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition:none!important}}
 #lists:empty{display:none}#lists{margin-block:14px 6px}#lists button{min-height:44px;padding:0 16px;border-radius:8px;background:#f3efee;font-weight:600;max-width:70vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#lists button[aria-pressed=true]{background:#170f12;color:#fff}
+
+.ph:not(.ok) img,.ph:not(.ok) .po,.ph:not(.ok)::before{opacity:0}.ph.ok>svg:first-child{display:none}.ph img{transition:opacity .25s}

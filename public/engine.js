@@ -17,8 +17,9 @@ let tab='mine',view='home',guest=null,own=null,only='',rows=[],real=false,loaded
 let st={w:'tom',date:'',time:'12:30',pax:2};
 
 // Tid. Klokkeslæt er altid stedets egen tid.
-const TZ=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',tz=r=>{try{new Intl.DateTimeFormat('en',{timeZone:r.tz});return r.tz||TZ}catch{return TZ}};
-const wall=(ms,z)=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:z,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(ms).map(x=>[x.type,x.value]));return{date:`${p.year}-${p.month}-${p.day}`,time:`${p.hour}:${p.minute}`}};
+const TZ=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',TZOK=new Map,tz=r=>{if(!r.tz)return TZ;let z=TZOK.get(r.tz);if(!z){try{new Intl.DateTimeFormat('en',{timeZone:r.tz});z=r.tz}catch{z=TZ}TZOK.set(r.tz,z)}return z};
+// Formatters are slow to make, and a big collection asks thousands of times, so both they and the answers are kept
+const WF=new Map,WC=new Map,wall=(ms,z)=>{const k=z+Math.floor(ms/6e4);let o=WC.get(k);if(!o){let F=WF.get(z);if(!F)WF.set(z,F=new Intl.DateTimeFormat('en-GB',{timeZone:z,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}));const p=Object.fromEntries(F.formatToParts(ms).map(x=>[x.type,x.value]));o={date:`${p.year}-${p.month}-${p.day}`,time:`${p.hour}:${p.minute}`};if(WC.size>4e3)WC.clear();WC.set(k,o)}return{...o}};
 const toMs=(d,t,z)=>{const u=Date.parse(`${d}T${t}:00Z`);let m=u;for(let i=0;i<2;i++){const w=wall(m,z);m+=u-Date.parse(`${w.date}T${w.time}:00Z`)}return m};
 const loc=(n=0)=>{const x=new Date;x.setDate(x.getDate()+n);return`${x.getFullYear()}-${P(x.getMonth()+1)}-${P(x.getDate())}`};
 const when=r=>st.w==='now'?wall(Date.now(),tz(r)):{date:st.w==='tom'?loc(1):st.w==='eve'?loc():st.date||loc(),time:st.w==='eve'?'19:00':st.time};

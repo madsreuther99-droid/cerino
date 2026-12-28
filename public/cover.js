@@ -37,7 +37,10 @@ const o=`<svg viewBox="0 0 200 262" aria-hidden="true"><defs><linearGradient id=
 // A photo gets the name printed on top in the same lettering as the cover, and the striker strip at the bottom
 const safeP=u=>/^(https:\/\/|data:image\/(jpeg|png|webp);base64,[\w+/=]+$)/.test(u||'')?u:'';
 const pic=r=>safeP(r.photo)||safeP(live[r.id]?.img?.url);
-const photo=r=>{const f=FONT[r.tpl??(hash(r.name+'|'+r.city+'|'+(r.pal??'')+(r.tpl??'')+(r.cuisine||''))>>>5)%6],o=setName(r.name,f,182,96,58);return`<span class="ph"><img src="${E(pic(r))}" alt="" loading="lazy" referrerpolicy="no-referrer"><svg viewBox="0 0 200 262" aria-hidden="true">${setLines(o,f,100,226-(o.k.length*o.s*.94)/2,'#fff','style="paint-order:stroke" stroke="#0005" stroke-width="3"')}${!safeP(r.photo)&&live[r.id]?.img?.by?`<text x="196" y="236" text-anchor="end" font-family="'Familjen Grotesk',sans-serif" font-size="7" fill="#fff">${E(live[r.id].img.by)}</text>`:''}<path d="M0 240H200V262H0Z" fill="${pal(r)[0]}"/><path d="M0 245H200V257H0Z" fill="#3a2a26"/><path d="M0 248H200M0 252H200" stroke="#6b504a" stroke-width="1.600" stroke-dasharray="1.500 2.500"/></svg></span>`};
+const photo=r=>{const f=FONT[r.tpl??(hash(r.name+'|'+r.city+'|'+(r.pal??'')+(r.tpl??'')+(r.cuisine||''))>>>5)%6],o=setName(r.name,f,182,96,58);return`<span class="ph">${cover(r)}<img src="${E(pic(r))}" alt="" loading="lazy" referrerpolicy="no-referrer"><svg class="po" viewBox="0 0 200 262" aria-hidden="true">${setLines(o,f,100,226-(o.k.length*o.s*.94)/2,'#fff','style="paint-order:stroke" stroke="#0005" stroke-width="3"')}${!safeP(r.photo)&&live[r.id]?.img?.by?`<text x="196" y="236" text-anchor="end" font-family="'Familjen Grotesk',sans-serif" font-size="7" fill="#fff">${E(live[r.id].img.by)}</text>`:''}<path d="M0 240H200V262H0Z" fill="${pal(r)[0]}"/><path d="M0 245H200V257H0Z" fill="#3a2a26"/><path d="M0 248H200M0 252H200" stroke="#6b504a" stroke-width="1.600" stroke-dasharray="1.500 2.500"/></svg></span>`};
 const face0=r=>pic(r)?photo(r):cover(r);
 const mini=r=>`<span class="mb">${face0(r)}</span>`;
 const dark=c=>{const n=parseInt(c.slice(1),16);return(n>>16)*.3+(n>>8&255)*.59+(n&255)*.11<140};
+
+// The drawn cover stays until the picture has arrived
+document.addEventListener('load',e=>{if(e.target.matches?.('.ph img'))e.target.parentNode.classList.add('ok')},true);
