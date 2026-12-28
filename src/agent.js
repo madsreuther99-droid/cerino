@@ -40,6 +40,16 @@ ID is the code at the start of a line under THINGS YOU CAN USE, copied exactly. 
 {"do":"done","date":"the date as the page writes it","times":[]} when the page says that day is full or closed
 {"do":"stop"} only when there is no way to book a table online on this page
 If you must first choose a room, a menu or an experience, take the ordinary one, like dinner a la carte in the evening or lunch in the daytime. Rules: first make sure guests and date are right, then read the times. Do not press a time. Things marked OFF cannot be chosen. If the right day is OFF, the day is full: answer done with no times. Never press confirm, pay or log in. Do not repeat a step that changed nothing.`;
+// The steps nearly every booking page shares are done by plain code. It is quicker than a model and costs nothing
+const GO = /^\W*(next|continue|search|find( a)? tables?|check availability|see (times|availability)|næste|fortsæt|videre|søg|find bord|se (ledige )?tider|nästa|sök|neste|søk|suivant|continuer|rechercher|voir les disponibilités|siguiente|continuar|buscar|ver disponibilidad|avanti|continua|cerca|weiter|suchen|verfügbarkeit prüfen|volgende|zoeken|seuraava)\b/i;
+const WHEN = /(select|choose|pick|vælg|välj|velg|choisir|choisissez|selecciona|elige|scegli|seleziona|wählen|kies)( \w+)? (date|day|dato|dag|datum|jour|fecha|día|data|giorno|tag)|^\W*(date|dato|datum|fecha|data|calendar|kalender|calendrier)\W*$/i;
+const EVE = /\b(dinner|middag|aften|à la carte|a la carte|dîner|diner|cena|abendessen|kväll|kveld|evening)\b/i, NOON = /\b(lunch|frokost|déjeuner|dejeuner|almuerzo|comida|pranzo|mittag)\b/i;
+const step1 = (all, pax, time, onDay, tried) => { const S = (o, x) => !o.off && !NEVER.test(o.t) && !tried.has('p' + (x || '') + o.t + o.n), use = (o, a, x) => { tried.set('p' + (x || '') + o.t + o.n, 1); return JSON.stringify(a); }, n = String(pax);
+  const sel = all.find(o => o.k === 'select' && S(o, 's') && o.o?.length > 1 && o.o.filter(t => /^\D{0,3}\d{1,2}(\D|$)/.test(t) && !/[:.]\d\d/.test(t)).length >= Math.min(4, o.o.length - 1) && +(o.v?.match(/\d+/) || [])[0] !== pax && !/month|year|måned|date|dag/i.test(o.n || '')); if (sel) return use(sel, { do: 'select', id: sel.id, value: n }, 's');
+  const nums = new Set(all.filter(o => !o.k && /^\d{1,2}$/.test(o.t)).map(o => +o.t)), g = all.find(o => !o.k && !o.on && S(o) && o.t.length < 18 && PAXW(pax).test(o.t)) || (!onDay && nums.has(1) && nums.has(4) && !nums.has(27) ? all.find(o => !o.k && !o.on && S(o) && o.t === n) : null); if (g) return use(g, { do: 'click', id: g.id });
+  if (!onDay) { const d = all.find(o => (!o.k || o.k.startsWith('input')) && S(o) && o.t.length < 40 && WHEN.test(o.t)); if (d) return use(d, { do: 'click', id: d.id }); }
+  const m = all.find(o => !o.k && S(o) && o.t.length < 60 && (+time.slice(0, 2) >= 16 ? EVE : NOON).test(o.t)); if (m) return use(m, { do: 'click', id: m.id });
+  const go = all.find(o => (!o.k || o.k === 'input submit') && S(o, onDay ? 'd' : '') && o.t.length < 34 && GO.test(o.t)); return go ? use(go, { do: 'click', id: go.id }, onDay ? 'd' : '') : ''; };
 export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = () => {}, path = [] }) => {
   // The steps that worked last time are taken again without asking the model. Guests are written as # so the way fits any table
   const way = [], say = t => String(t || '').replace(new RegExp('(^|\\D)' + pax + '(?!\\d)', 'g'), '$1#').trim().slice(0, 80); let known = path.slice();
@@ -50,7 +60,7 @@ export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = 
   // Many booking pages build themselves after they open, so it waits until there is something to press
   for (let i = 0; i < 9; i++) { await wait(i ? 700 : 1200); let n = 0; for (const f of page.frames().slice(0, 8)) n += await ev(f, () => [...document.querySelectorAll('button,select,input,[role=button],[role=gridcell],[data-date]')].filter(e => e.getBoundingClientRect().height > 3).length).catch(() => 0); const busy = await ev(page, () => /^\s*(loading|laster|indlæser|cargando|chargement|caricamento|laddar)\b/im.test(document.body?.innerText?.slice(-400) || '')).catch(() => false); if (n > 3 && !busy) break; }
   let door = false, last = '', gave = 0, onDay = false; const tried = new Map;
-  for (let step = 0; step < 9 && Date.now() < end; step++) {
+  for (let step = 0; step < 12 && Date.now() < end; step++) {
     const F = page.frames().slice(0, 8), S = []; for (let i = 0; i < F.length; i++) { const h = host(F[i].url()); if (h && NOGO.test(h) && !/google|facebook|instagram/i.test(h)) { const big = i ? await ev(F[i], () => innerHeight > 150 && innerWidth > 200).catch(() => false) : true; if (big) return { k: 'no' }; continue; } const s = await ev(F[i], SCAN, i).catch(() => null); if (s) S.push([F[i], s]); }
     if (!S.length) return { k: 'none' }; const text = S.map(x => x[1].t).join('\n---\n').slice(0, 2600); if (S.some(x => x[1].box) || WALL.test(text.slice(0, 900))) return { k: 'no' };
     const all = S.flatMap(([f, s]) => s.out.map(o => ({ ...o, f }))), byId = id => all.find(o => o.id === String(id));
@@ -63,6 +73,7 @@ export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = 
     let a, raw = ''; if (known.length) { const [w, ...rest] = known, m = all.find(o => !o.off && !NEVER.test(o.t) && say(o.t || o.n) === w.t && (w.do !== 'select' || o.k === 'select')); if (m) { raw = JSON.stringify({ do: w.do, id: m.id, value: w.v === undefined ? undefined : w.v.replace('#', pax) }); known = rest; } else known = []; }
     // The first door is nearly always a button that says book. It is pressed without asking the model
     if (!raw && step < 2 && !door && !all.some(o => clock(o.t) && o.t.length < 9)) { const d = all.find(o => !o.off && o.k === '' && DOOR.test(o.t)); if (d) { door = true; raw = JSON.stringify({ do: 'click', id: d.id }); } }
+    if (!raw) raw = step1(all, pax, time, onDay, tried);
     if (!raw) try { raw = await ask([{ role: 'system', content: HOW }, { role: 'user', content: `Wanted: ${pax} guests on ${said} (${date}), around ${time}.\nDone so far: ${done.join('; ') || 'nothing'}${same ? '. The last step changed nothing, try something else.' : ''}\n\nPAGE TEXT\n${text}\n\nTHINGS YOU CAN USE\n${list}\n` }]); } catch (e) { return { k: 'late', why: 'model ' + String(e.message).slice(0, 160) }; }
     try { a = JSON.parse(String(raw).replace(/<think>[\s\S]*?<\/think>/g, '').match(/\{[\s\S]*?\}/)[0]); } catch { a = { do: 'none' }; log(step, 'raw ' + String(raw).slice(0, 140)); done.push('the answer was not valid JSON'); }
     log(step, JSON.stringify(a) + ' ' + (byId(a.id)?.t || '').slice(0, 40));
