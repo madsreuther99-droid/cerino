@@ -1,0 +1,17 @@
+# CERINO_KEY=... docker compose up -d
+services:
+  ollama:
+    image: ollama/ollama
+    volumes: [models:/root/.ollama]
+    restart: unless-stopped
+  model:
+    image: ollama/ollama
+    environment: [OLLAMA_HOST=ollama:11434]
+    entrypoint: [sh, -c, "until ollama list; do sleep 2; done; ollama pull ${MODEL:-gemma3:4b}"]
+    depends_on: [ollama]
+  helper:
+    build: { context: .., dockerfile: helper/Dockerfile }
+    environment: { CERINO_KEY: "${CERINO_KEY}", OLLAMA: "http://ollama:11434", MODEL: "${MODEL:-gemma3:4b}" }
+    depends_on: [ollama]
+    restart: unless-stopped
+volumes: { models: {} }
