@@ -1,4 +1,4 @@
-// Cerino's agent. A free open model (Qwen) looks at a restaurant's own booking page in a real browser and picks date and guests like any guest would.
+// Cerino's agent. A free open model (Gemma) looks at a restaurant's own booking page in a real browser and picks date and guests like any guest would.
 // It says who it is, it never writes personal details, never holds or books a table, and it leaves at once when a site asks for a human or does not want machines
 export const NOGO = /(^|\.)(zenchef|formitable|thefork|lafourchette|eltenedor|opentable|covermanager|easytable|easytablebooking|dinnerbooking|superbexperience|dinesuperb|resy|exploretock|elyrasystems|facebook|instagram|tripadvisor|google|whatsapp|wa)\.[a-z.]{2,8}$/i;
 const WALL = /verify (that )?you are (a )?human|are you a robot|i'?m not a robot|checking your browser|unusual traffic|access denied|attention required|just a moment|enable javascript and cookies|complete the security check/i;
@@ -28,8 +28,10 @@ Rules: first make sure guests and date are right, then read the times. Do not pr
 export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = () => {} }) => {
   const end = Date.now() + ms, D = new Date(date + 'T12:00:00Z'), day = D.getUTCDate(), said = D.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }), done = [];
   if (NOGO.test(host(url))) return { k: 'no' };
-  const r = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 14000 }); if (r && [401, 403, 429].includes(r.status())) return { k: 'no' }; await wait(1800);
-  let last = '';
+  const r = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 14000 }); if (r && [401, 403, 429].includes(r.status())) return { k: 'no' };
+  // Many booking pages build themselves after they open, so it waits until there is something to press
+  for (let i = 0; i < 9; i++) { await wait(i ? 700 : 1200); let n = 0; for (const f of page.frames().slice(0, 8)) n += await f.evaluate(() => [...document.querySelectorAll('button,select,input,[role=button],[role=gridcell],[data-date]')].filter(e => e.getBoundingClientRect().height > 3).length).catch(() => 0); if (n > 3) break; }
+  let last = '', gave = 0;
   for (let step = 0; step < 9 && Date.now() < end; step++) {
     const F = page.frames().slice(0, 8), S = []; for (let i = 0; i < F.length; i++) { const h = host(F[i].url()); if (h && NOGO.test(h) && !/google|facebook|instagram/i.test(h)) { const big = i ? await F[i].evaluate(() => innerHeight > 150 && innerWidth > 200).catch(() => false) : true; if (big) return { k: 'no' }; continue; } const s = await F[i].evaluate(SCAN, i).catch(() => null); if (s) S.push([F[i], s]); }
     if (!S.length) return { k: 'none' }; const text = S.map(x => x[1].t).join('\n---\n').slice(0, 4200); if (S.some(x => x[1].box) || WALL.test(text.slice(0, 900))) return { k: 'no' };
@@ -40,7 +42,7 @@ export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = 
     let a, raw = ''; try { raw = await ask([{ role: 'system', content: HOW }, { role: 'user', content: `Wanted: ${pax} guests on ${said} (${date}), around ${time}.\nDone so far: ${done.join('; ') || 'nothing'}${same ? '. The last step changed nothing, try something else.' : ''}\n\nPAGE TEXT\n${text}\n\nTHINGS YOU CAN USE\n${list}\n` }]); } catch (e) { return { k: 'late', why: 'model ' + String(e.message).slice(0, 160) }; }
     try { a = JSON.parse(String(raw).replace(/<think>[\s\S]*?<\/think>/g, '').match(/\{[\s\S]*?\}/)[0]); } catch { a = { do: 'none' }; log(step, 'raw ' + String(raw).slice(0, 140)); done.push('the answer was not valid JSON'); }
     log(step, JSON.stringify(a));
-    if (a.do === 'stop') return { k: 'none' };
+    if (a.do === 'stop') { if (gave++ < 2 && step < 4) { log(step, all.length + ' things, ' + text.slice(0, 90).replace(/\s+/g, ' ')); done.push('waited for the page to finish loading'); await wait(2200); continue; } return { k: 'none' }; }
     if (a.do === 'done') {
       // The model's word is not enough. The date and every time must stand on the page
       const ds = String(a.date || ''), okDay = new RegExp('(^|\\D)0?' + day + '(\\D|$)').test(ds) && (text.includes(ds) || all.some(o => (o.on || o.v) && new RegExp('(^|\\D)0?' + day + '(\\D|$)').test(o.t + ' ' + (o.v || '') + ' ' + (o.d || '')))) || all.some(o => o.k.startsWith('input') && o.t.includes(date));
