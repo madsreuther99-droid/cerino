@@ -78,4 +78,6 @@ dialog{border:0;padding:0;margin:auto;color:var(--ink);background:var(--bg)}dial
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition:none!important}}
 #lists:empty{display:none}#lists{margin-block:14px 6px}#lists button{min-height:44px;padding:0 16px;border-radius:8px;background:#f3efee;font-weight:600;max-width:70vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#lists button[aria-pressed=true]{background:#170f12;color:#fff}
 
-.ph:not(.ok) img,.ph:not(.ok) .po,.ph:not(.ok)::before{opacity:0}.ph.ok>svg:first-child{display:none}.ph img{transition:opacity .25s}
+.ph:not(.ok) img,.ph:not(.ok) .po,.ph:not(.ok)::before{opacity:0}.ph>svg:first-child{z-index:0}.ph img{transition:opacity .25s}
+#send.only>:not(h2):not(#shl):not(#sclose2){display:none}#shl .btns{display:grid;gap:8px;margin:12px 0}#shl .btns .b{min-height:52px;text-align:left;font-weight:600}
+#send:not(.only) #sclose2{display:none}

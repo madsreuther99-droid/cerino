@@ -3,6 +3,8 @@
 const $=i=>document.getElementById(i),E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),safe=u=>/^https:\/\//.test(u||'')?u:'',P=n=>String(n).padStart(2,'0'),R=Math.PI/180;
 // Uden for Claude hentes sol, adresse og bygninger direkte fra åbne kilder, og /api er den lille server i src/worker.js
 const APP=!window.claude?.use,ls=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k)||'';localStorage.setItem(k,v)}catch{}return v||''};
+// Some chat apps cut the end off a link, so it can also travel in front of the #
+if(!window.claude?.use){const g=new URLSearchParams(location.search).get('go');if(/^(own|l)-[\w-]{20,60}/.test(g||''))history.replaceState(null,'','/#'+g)}
 const cap={};const NOSRV='This part opens when Cerino gets its server. Everything else works.';const api=async(p,b)=>{if(cap.srv===false)throw Error(NOSRV);const r=await fetch('/api/'+p,{method:b?'POST':'GET',headers:{'x-key':ls('bord-key'),...(b?{'content-type':'application/json'}:{})},body:b&&JSON.stringify(b)}),j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'The server is not answering');return j},server=()=>APP&&!!cap.tables;
 const DIR=[['','Unknown'],[0,'North'],[45,'North east'],[90,'East'],[135,'South east'],[180,'South'],[225,'South west'],[270,'West'],[315,'North west']];
 const DAYS=['sun','mon','tue','wed','thu','fri','sat'],all=(a,b)=>Object.fromEntries(DAYS.map(d=>[d,[[a,b]]]));
