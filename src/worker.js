@@ -562,7 +562,7 @@ export default {
       // Cerino's agent looks at one booking page. Only for people who are logged in, and a few times a day each
       if (at === 'look') { const s = sidOf(req), who = s && (await acc(env, s).read())?.who; if (!who) return J({ error: 'Continue with Google' }, 401); if (!env.BROWSER || !env.AI) return J({ k: 'off' }); const b = req.method === 'POST' ? await req.json() : q, web = /^https:\/\//.test(b.web || '') ? cut(b.web, 600) : ''; if (!web || !DATE.test(b.date) || !TIME.test(b.time)) return J({ error: 'Invalid' }, 400);
         const g = mine(await at1(env, 'book|' + web).book(web, 1), cut(b.name, 120), cut(b.city, 80) + ' ' + cut(b.ar, 60)), url = (g.k === 'none' ? '' : bookUrl(g, { web2: web, date: b.date, time: b.time, pax: b.pax }) || web).replace(/(&quot;|%22|").*$/, ''); if (!url || OPEN.includes(g.p) || !/^https:/.test(url) || NOGO.test(new URL(url).hostname)) return J({ k: 'no' });
-        if (!await at1(env, 'agentme|' + who + new Date().toISOString().slice(0, 10)).spend(15)) return J({ k: 'busy' });
+        if (!await at1(env, 'agentme|' + who + new Date().toISOString().slice(0, 10)).spend(25)) return J({ k: 'busy' });
         const v = await at1(env, 'look|' + url).agent(url, { date: b.date, time: b.time, pax: Math.min(20, Math.max(1, +b.pax || 2)) }); return J({ ...v, u: url }); }
       if (at === 'seen') return J({ l: await at1(env, 'seenlog').note() });
       // How each place takes bookings. This never depends on the date, so the phone keeps the answer
