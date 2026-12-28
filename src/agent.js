@@ -31,17 +31,17 @@ export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = 
   const r = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 14000 }); if (r && [401, 403, 429].includes(r.status())) return { k: 'no' };
   // Many booking pages build themselves after they open, so it waits until there is something to press
   for (let i = 0; i < 9; i++) { await wait(i ? 700 : 1200); let n = 0; for (const f of page.frames().slice(0, 8)) n += await f.evaluate(() => [...document.querySelectorAll('button,select,input,[role=button],[role=gridcell],[data-date]')].filter(e => e.getBoundingClientRect().height > 3).length).catch(() => 0); if (n > 3) break; }
-  let last = '', gave = 0;
+  let last = '', gave = 0; const tried = new Map;
   for (let step = 0; step < 9 && Date.now() < end; step++) {
     const F = page.frames().slice(0, 8), S = []; for (let i = 0; i < F.length; i++) { const h = host(F[i].url()); if (h && NOGO.test(h) && !/google|facebook|instagram/i.test(h)) { const big = i ? await F[i].evaluate(() => innerHeight > 150 && innerWidth > 200).catch(() => false) : true; if (big) return { k: 'no' }; continue; } const s = await F[i].evaluate(SCAN, i).catch(() => null); if (s) S.push([F[i], s]); }
     if (!S.length) return { k: 'none' }; const text = S.map(x => x[1].t).join('\n---\n').slice(0, 4200); if (S.some(x => x[1].box) || WALL.test(text.slice(0, 900))) return { k: 'no' };
     const all = S.flatMap(([f, s]) => s.out.map(o => ({ ...o, f }))), byId = id => all.find(o => o.id === String(id));
     const cookie = step < 3 && all.find(o => NONEED.test(o.t)); if (cookie) { await cookie.f.evaluate(DO, [cookie.id, 'click']).catch(() => {}); await wait(500); step--; if (done.push('closed the cookie box') > 3) step++; continue; }
-    const list = all.filter(o => !NEVER.test(o.t)).slice(0, 170).map(o => `${o.id} ${o.k ? '[' + o.k + '] ' : ''}${o.t || o.n || ''}${o.d ? ' {' + o.d + '}' : ''}${o.o ? ' options: ' + o.o.join(' | ') + ' chosen: ' + o.v : ''}${o.on ? ' CHOSEN' : ''}${o.off ? ' OFF' : ''}`).join('\n');
+    const list = all.filter(o => !NEVER.test(o.t) && !(tried.get(o.t + o.n) > 1)).slice(0, 170).map(o => `${o.id} ${o.k ? '[' + o.k + '] ' : ''}${o.t || o.n || ''}${o.d ? ' {' + o.d + '}' : ''}${o.o ? ' options: ' + o.o.join(' | ') + ' chosen: ' + o.v : ''}${o.on ? ' CHOSEN' : ''}${o.off ? ' OFF' : ''}`).join('\n');
     const now = list + text, same = now === last; last = now;
     let a, raw = ''; try { raw = await ask([{ role: 'system', content: HOW }, { role: 'user', content: `Wanted: ${pax} guests on ${said} (${date}), around ${time}.\nDone so far: ${done.join('; ') || 'nothing'}${same ? '. The last step changed nothing, try something else.' : ''}\n\nPAGE TEXT\n${text}\n\nTHINGS YOU CAN USE\n${list}\n` }]); } catch (e) { return { k: 'late', why: 'model ' + String(e.message).slice(0, 160) }; }
     try { a = JSON.parse(String(raw).replace(/<think>[\s\S]*?<\/think>/g, '').match(/\{[\s\S]*?\}/)[0]); } catch { a = { do: 'none' }; log(step, 'raw ' + String(raw).slice(0, 140)); done.push('the answer was not valid JSON'); }
-    log(step, JSON.stringify(a));
+    log(step, JSON.stringify(a) + ' ' + (byId(a.id)?.t || '').slice(0, 40));
     if (a.do === 'stop') { if (gave++ < 2 && step < 4) { log(step, all.length + ' things, ' + text.slice(0, 90).replace(/\s+/g, ' ')); done.push('waited for the page to finish loading'); await wait(2200); continue; } return { k: 'none' }; }
     if (a.do === 'done') {
       // The model's word is not enough. The date and every time must stand on the page
@@ -52,7 +52,7 @@ export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = 
     const o = byId(a.id); if (!o) { done.push('chose something that is not there'); continue; } if (NEVER.test(o.t)) return { k: 'none' };
     if (a.do === 'type' && (!/date|number|text|tel/.test(o.k) || /mail|name|phone|tel|comment|message/i.test((o.n || '') + o.t) || !/^[\d\s./-]{1,12}$/.test(String(a.value || '')))) { done.push('may not write there'); continue; }
     if (a.do === 'click' && o.k === '' && clock(o.t) && o.t.length < 9) { done.push('a time was visible, times must be read and not pressed'); continue; }
-    const ok = await o.f.evaluate(DO, [o.id, a.do, a.value ?? '']).catch(() => true); done.push(`${a.do} "${o.t || o.n || ''}"${a.value ? ' = ' + a.value : ''}${ok ? '' : ' failed'}`); await wait(1300);
+    if (same) tried.set(o.t + o.n, 9); tried.set(o.t + o.n, (tried.get(o.t + o.n) || 0) + (/next|>|›|→|\+|\b(neste|næste|nästa|suivant|siguiente|avanti)\b/i.test(o.t) ? .3 : 1)); const ok = await o.f.evaluate(DO, [o.id, a.do, a.value ?? '']).catch(() => true); done.push(`${a.do} "${o.t || o.n || ''}"${a.value ? ' = ' + a.value : ''}${ok ? '' : ' failed'}`); await wait(1300);
   }
   return { k: 'late' };
 };
