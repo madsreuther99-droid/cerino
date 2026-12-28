@@ -62,6 +62,7 @@ const at1 = (env, k) => env.PLACE.get(env.PLACE.idFromName(k));
 // Two names for the same place: equal once accents, spaces and words like restaurant are gone, or one inside the other
 const nk = s => flat(s).replace(/\s*[|/(–•].*$/, '').replace(/&/g, ' and ').replace(/\b(the|restaurant|restaurante|ristorante|resto)\b/g, ' ').replace(/[^\p{L}\p{N}]+/gu, '') || flat(s).replace(/[^\p{L}\p{N}]+/gu, '');
 const same = (a, b) => a === b ? 1 : a.length > 3 && b.length > 3 && Math.min(a.length, b.length) / Math.max(a.length, b.length) > .35 && (a.startsWith(b) || b.startsWith(a) || a.length > 7 && b.includes(a) || b.length > 7 && a.includes(b)) ? .8 : 0;
+let CONF = null; const SETUP = '308014b323da2f3b88b30409f0e3d92f1e33cdd15e87d493eb95263889fa0426'; // only a fingerprint of the one-time setup code
 const KEEP = { critics: 30, team: 14, look: 14 }; // days
 export class Place extends DurableObject {
   constructor(c, e) { super(c, e); this.fly = new Map(); }
@@ -112,6 +113,9 @@ export class Place extends DurableObject {
   async gifts() { return (await this.ctx.storage.get('gifts')) || []; }
   // An export that Google is still packing belongs to the account, so it is not lost when the page is closed
   async job(o) { if (o === undefined) { const j = await this.ctx.storage.get('job'); return j && Date.now() - j.last < 33e5 ? j : null; } if (o) await this.ctx.storage.put('job', o); else await this.ctx.storage.delete('job'); }
+  async ownKey() { return (await this.ctx.storage.get('gkey')) || ''; }
+  // The first person with the setup code becomes the owner. After that only the same Google account can change the key
+  async setKey(who, k) { const o = await this.ctx.storage.get('own'); if (o && o !== who) return false; await this.ctx.storage.put({ own: who, gkey: k }); return true; }
   async dropMe() { await this.ctx.storage.deleteAll(); }
   async packed(set) { if (set) await this.ctx.storage.put('lp', set); return (await this.ctx.storage.get('lp')) || 0; }
   // Google gives 1,000 pictures a month for free. This stops before that, so they never cost anything
@@ -404,6 +408,8 @@ const place = p => ({ name: cut(p.name, 90), city: cut(p.city, 80), address: cut
 export default {
   async fetch(req, env, ctx) {
     const u = new URL(req.url), q = Object.fromEntries(u.searchParams), at = u.pathname.replace('/api/', '');
+    // The owner can give Cerino its Google key from inside the app. It is kept on the server and never sent out again
+    if (u.pathname.startsWith('/api/') && !env.GOOGLE_PLACES_KEY) { if (!CONF || Date.now() - CONF.at > 6e4) CONF = { at: Date.now(), k: await at1(env, 'owner').ownKey().catch(() => '') }; if (CONF.k) env = { ...env, GOOGLE_PLACES_KEY: CONF.k }; }
     if (!u.pathname.startsWith('/api/')) { if (env.ASSETS) return env.ASSETS.fetch(req); // without its own files the server shows the GitHub Pages copy
       const r = await fetch((env.SITE || 'https://madsreuther99-droid.github.io/cerino') + u.pathname, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', cf: { cacheTtl: 60 } }), h = new Headers(r.headers); h.delete('set-cookie'); if (u.pathname === '/sw.js') h.set('cache-control', 'no-cache'); return new Response(r.body, { status: r.status, headers: h }); }
     if (+req.headers.get('content-length') > (at === 'move' || at === 'shelf' || at === 'me' ? 6e6 : 900000)) return J({ error: 'Too large' }, 413);
@@ -457,6 +463,10 @@ export default {
       const bl = at.match(/^top\/(\w{16,32})$/); if (bl && !boss) return J({ error: 'Not allowed' }, 403);
       if (bl && req.method === 'PUT') { const p = await prof(bl[1]).verify(); if (!p) return J({ error: 'Not found' }, 404); await dir.set(bl[1], p); return J({ ok: 1 }); }
       if (bl && req.method === 'DELETE') { await dir.block(bl[1]); return J({ ok: 1 }); }
+      if (at === 'setup' && req.method === 'POST') { if (env.LIMIT && !(await env.LIMIT.limit({ key: 'setup' + (req.headers.get('cf-connecting-ip') || 'x') })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429); const b = await req.json(), s = sidOf(req), who = s && (await acc(env, s).read())?.who; if (!who) return J({ error: 'Log in with Google first. This page comes back by itself.' }, 401);
+        const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(b.code || ''))))].map(x => x.toString(16).padStart(2, '0')).join(''), k = String(b.key || '').trim(); if (h !== (env.SETUP_HASH || SETUP)) return J({ error: 'This link does not work.' }, 403); if (!/^AIza[\w-]{30,45}$/.test(k)) return J({ error: 'That does not look like a Google key. It starts with AIza.' }, 400);
+        try { await gp({ ...env, GOOGLE_PLACES_KEY: k }, 'places:searchText', 'places.id', { textQuery: 'Restaurant Copenhagen', pageSize: 1 }); } catch (e) { return J({ error: 'Google does not accept the key yet. ' + e.message + '.' }, 400); }
+        if (!await at1(env, 'owner').setKey(who, k)) return J({ error: 'Only the owner can change this.' }, 403); CONF = null; return J({ ok: 1 }); }
       if (at === 'caps') return J({ tables: true, gtables: !!env.SERPAPI_KEY, agent: !!env.ANTHROPIC_API_KEY, google: !!env.GOOGLE_CLIENT_ID, photos: !!env.GOOGLE_PLACES_KEY });
       // Moves a collection and its Google login to another phone. The link works once and for one hour
       if (at === 'me') {

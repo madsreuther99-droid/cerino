@@ -85,3 +85,4 @@ dialog{border:0;padding:0;margin:auto;color:var(--ink);background:var(--bg)}dial
 #gform{display:grid;gap:12px;margin:14px 0}#shl .b[data-snd]{width:100%;text-align:center}
 #sent .cta{display:block;width:fit-content;margin-top:18px;padding:15px 24px;border-radius:7px;background:#170f12;color:#fff;font-size:19px;letter-spacing:-.01em;font-weight:600}#sent small{display:block;margin-top:10px;font-size:17px;font-weight:500;letter-spacing:-.01em;line-height:1.35}#sent small u{text-decoration-thickness:2px;font-weight:700}#grid em.q{color:var(--dim);font-weight:500}#shN{margin:2px 0 4px}#gform select{width:100%}
 #note #one{display:block;margin:12px 0 2px}
+#keyd .strike{margin:14px 0 4px}
