@@ -30,7 +30,19 @@ const find = async (env, q) => {
   return { name: p.title, address: p.address, dataId: p.data_id, token: t ? decodeURIComponent(t) : null, lat: p.gps_coordinates?.latitude, lon: p.gps_coordinates?.longitude,
     hours: hours(p.operating_hours || p.hours), price: typeof p.price === 'string' ? p.price : null, type: Array.isArray(p.type) ? p.type[0] : p.type || null, website: p.website || null, phone: p.phone || null };
 };
+// Free tables straight from the booking system on the restaurant's own site, the same open answer any guest gets there. No key, no account. If a system says no, we stop and show its link
+const mm = t => +t.slice(0, 2) * 60 + +t.slice(3, 5), getJ = async (env, u) => { const r = await fetch(env.BOOK_BASE ? env.BOOK_BASE + '/' + new URL(u).hostname + new URL(u).pathname + new URL(u).search : u, { headers: { accept: 'application/json', 'user-agent': 'Cerino (+https://github.com/madsreuther99-droid/cerino)' }, signal: AbortSignal.timeout(9000) }); if (!r.ok) throw new Error('The booking system answered ' + r.status); return r.json(); };
+const FREE = {
+  sevenrooms: async (env, id, o) => { const [y, m, d] = o.date.split('-'), j = await getJ(env, 'https://www.sevenrooms.com/api-yoa/availability/widget/range?' + new URLSearchParams({ venue: id, time_slot: o.time, party_size: o.pax, halo_size_interval: 8, start_date: `${m}-${d}-${y}`, num_days: 1, channel: 'SEVENROOMS_WIDGET' })); if (!j.data?.availability) throw new Error('No answer');
+    return (j.data.availability[o.date] || []).filter(s => !s.is_closed).flatMap(s => s.times || []).filter(t => t.type === 'book').map(t => t.time_iso.slice(11, 16)); },
+  zenchef: async (env, id, o) => { const j = await getJ(env, 'https://bookings-middleware.zenchef.com/getAvailabilities?' + new URLSearchParams({ restaurantId: id, date_begin: o.date, date_end: o.date })); if (!Array.isArray(j)) throw new Error('No answer'); const now = new Date(Date.now() + 36e5).toISOString().slice(0, 19).replace('T', ' ');
+    return j.filter(d => d.date === o.date).flatMap(d => d.shifts || []).filter(s => !s.closed && !s.marked_as_full).flatMap(s => s.shift_slots || []).filter(t => !t.closed && !t.marked_as_full && t.possible_guests?.includes(o.pax) && !(t.bookable_to < now)).map(t => t.name); } };
+const bookUrl = (b, o) => b.p === 'sevenrooms' ? `https://www.sevenrooms.com/reservations/${b.id}?` + new URLSearchParams({ date: o.date, party_size: o.pax, start_time: o.time }) : b.p === 'zenchef' ? 'https://bookings.zenchef.com/results?' + new URLSearchParams({ rid: b.id, pax: o.pax, day: o.date }) : /^https:/.test(b.id || '') ? b.id : '';
+const siteFree = async (env, o) => { let web = /^https:\/\//.test(o.web || '') ? cut(o.web, 600) : ''; if (!web && o.name && o.city) web = (await at1(env, 'guess2|' + flat(o.name) + '|' + flat(o.city)).guess(cut(o.name, 120), cut(o.city, 80), cut(o.cc, 2)))?.site; if (!web) return null;
+  const b = await at1(env, 'book|' + web).book(web); if (!FREE[b.p]) return { p: b.p || '', web };
+  const t = [...new Set(await FREE[b.p](env, b.id, o))].filter(x => /^\d\d:\d\d$/.test(x) && Math.abs(mm(x) - mm(o.time)) <= 120).sort(); return { p: b.p, web, slots: t.map(time => ({ time, link: bookUrl(b, { ...o, time }) })) }; };
 const slots = async (env, o) => {
+  const own = await siteFree(env, o).catch(e => ({ p: '', err: cut(e.message, 80) })); if (own?.slots || o.own || !env.SERPAPI_KEY) return { place: null, slots: own?.slots || null, p: own?.p || '', ...(own?.web && !o.web ? { web: own.web } : {}) };
   let place = null, token = o.token;
   if (!token) { place = await find(env, o.q); token = place?.token; }
   if (!token) return { place, slots: null };
@@ -59,7 +71,7 @@ export class Place extends DurableObject {
     });
   }
   async book(site) { return this.kept('book1', v => v.p ? 6048e5 : 1728e5, () => bookOf(this.env, site).catch(e => ({ p: '', why: cut(e.message, 60) }))); }
-  async slots(o) { await this.ctx.storage.setAlarm(Date.now() + 9e5); return this.kept(`s:${o.date} ${o.time} ${o.pax}`, 18e4, () => slots(this.env, o)); }
+  async slots(o) { await this.ctx.storage.setAlarm(Date.now() + 9e5); return this.kept(`s:${o.own || ''}${o.date} ${o.time} ${o.pax}`, 18e4, () => slots(this.env, o)); }
   // A shared list, kept so that one person's visit to Google serves everyone who follows it
   async shelve(o) { const old = await this.rawShelf(); if (old && old.l.length > 9) { const h = new Set(o.l.map(x => x.name)); if (old.l.filter(x => h.has(x.name)).length < old.l.length * .5) return false; }
     for (const r of o.l) if (r.lat != null) { const t = town(r.lat, r.lon); if (t) { r.city ||= t[0]; r.cc = t[1]; } }
@@ -263,7 +275,7 @@ const bookIn = t => { const x = t.replace(/\\\//g, '/').replace(/&amp;/g, '&').r
 const bookOf = async (env, site) => { const p = await page(env, site); if (!p) return { p: '', why: 'no page' }; let b = bookIn(p.t); if (b) return b; const S = new Set, X = new Set;
   for (const m of p.t.matchAll(/<a\b[^>]*?href=["']([^"'#]+)["'][^>]*>([\s\S]{0,120}?)<\/a>/gi)) { if (!BOOKW.test(m[1] + ' ' + m[2].replace(/<[^>]*>/g, ''))) continue; try { const u = new URL(m[1].replace(/&amp;/g, '&'), p.u.href); if (!/^https?:$/.test(u.protocol)) continue; if (host2(u.hostname) === host2(p.u.hostname)) S.add(u.href.replace(/^http:/, 'https:')); else X.add(u.href); } catch {} }
   for (const h of [...S].filter(h => h !== p.u.href).slice(0, 4)) { const y = await page(env, h, 5000).catch(() => null); b = y && bookIn(y.t); if (b) return b; }
-  const o = [...X].find(h => !/facebook|instagram|google|tripadvisor|booking\.com/.test(h)); return o ? { p: 'other', id: cut(o, 300) } : { p: '', why: S.size ? 'no system found' : 'no booking link' }; };
+  const o = [...X].find(h => !/facebook|instagram|google|tripadvisor|booking\.com|linktr\.ee|book-?of-?ra|casino/.test(h)); return o ? { p: 'other', id: cut(o, 300) } : { p: '', why: S.size ? 'no system found' : 'no booking link' }; };
 const coverKey = (n, c) => 'cover|' + flat(n).replace(/[^a-z0-9]+/g, ' ').trim() + '|' + flat(c).replace(/[^a-z0-9]+/g, ' ').trim();
 const imgs = async (env, q) => {
   const n = Math.min(5, Math.max(1, +q.n || 1)), out = []; let pid = /^[\w-]{10,300}$/.test(q.pid || '') ? q.pid : null;
@@ -362,6 +374,7 @@ export default {
       const dir = env.DIRECTORY.get(env.DIRECTORY.idFromName('top')), prof = c => env.PROFILE.get(env.PROFILE.idFromName(c));
       if (req.method !== 'GET' && env.LIMIT && !env.CHEF_FAST && !(await env.LIMIT.limit({ key: req.headers.get('cf-connecting-ip') || 'x' })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429);
       if (at === 'top') return J({ l: await dir.top() });
+      if (at === 'list' && q.n && /^[\w-]{20,60}$/.test(q.id || '')) return J({ n: (await at1(env, 'shelf|' + q.id).rawShelf())?.l.length || 0 });
       if (at === 'list') { if (env.LIMIT && !(await env.LIMIT.limit({ key: 'l' + (req.headers.get('cf-connecting-ip') || 'x') })).success) return J({ error: 'Too many tries. Wait a minute.' }, 429); 
         try { const r = await listOf(env, q); ctx.waitUntil(at1(env, 'shelf|' + r.id).shelve(r).catch(() => {})); return J(r); } catch (e) { const id = e.list || (/^[\w-]{20,60}$/.test(q.id || '') ? q.id : ''), k = id && await at1(env, 'shelf|' + id).shelf(); if (k) return J({ ...k, kept: k.at }); throw e; } }
       if (at === 'shelf' && req.method === 'POST') { const b = await req.json(); if (!/^[\w-]{20,60}$/.test(b.id || '') || !Array.isArray(b.l) || !b.l.length || b.l.length > 12000) return J({ error: 'Invalid' }, 400); const N = (v, m) => Number.isFinite(v) && Math.abs(v) <= m ? v : null;
@@ -406,7 +419,7 @@ export default {
       const bl = at.match(/^top\/(\w{16,32})$/); if (bl && !boss) return J({ error: 'Not allowed' }, 403);
       if (bl && req.method === 'PUT') { const p = await prof(bl[1]).verify(); if (!p) return J({ error: 'Not found' }, 404); await dir.set(bl[1], p); return J({ ok: 1 }); }
       if (bl && req.method === 'DELETE') { await dir.block(bl[1]); return J({ ok: 1 }); }
-      if (at === 'caps') return J({ tables: !!env.SERPAPI_KEY, agent: !!env.ANTHROPIC_API_KEY, google: !!env.GOOGLE_CLIENT_ID, photos: !!env.GOOGLE_PLACES_KEY });
+      if (at === 'caps') return J({ tables: true, gtables: !!env.SERPAPI_KEY, agent: !!env.ANTHROPIC_API_KEY, google: !!env.GOOGLE_CLIENT_ID, photos: !!env.GOOGLE_PLACES_KEY });
       // Moves a collection and its Google login to another phone. The link works once and for one hour
       if (at === 'me') {
         const s = sidOf(req), who = s && (await acc(env, s).read())?.who; if (!who) return J({ error: 'Continue with Google' }, 401); const me = at1(env, 'me|' + who);
@@ -432,7 +445,12 @@ export default {
         const pax = Math.min(20, Math.max(1, +q.pax || 2));
         if (!DATE.test(q.date) || !TIME.test(q.time)) return J({ error: 'Invalid time' }, 400);
         if (!cut(q.q, 200).trim()) return J({ error: 'Invalid' }, 400);
-        return J(await at1(env, key(q.q)).slots({ q: cut(q.q, 200), token: '', date: q.date, time: q.time, pax }));
+        return J(await at1(env, key(q.q)).slots({ q: cut(q.q, 200), token: '', date: q.date, time: q.time, pax, web: cut(q.web, 600), name: cut(q.name, 120), city: cut(q.city, 80), cc: cut(q.cc, 2) }));
+      }
+      // Many places at one time, each asked at its own booking system
+      if (at === 'tables' && req.method === 'POST') {
+        const b = await req.json(), pax = Math.min(20, Math.max(1, +b.pax || 2)); if (!Array.isArray(b.l) || b.l.length > 30) return J({ error: 'Invalid' }, 400);
+        return J({ l: await Promise.all(b.l.map(async x => { if (!x?.name || !DATE.test(x.date) || !TIME.test(x.time)) return null; try { const r = await at1(env, key(cut(x.name, 120) + ' ' + cut(x.city, 80))).slots({ own: 1, name: cut(x.name, 120), city: cut(x.city, 80), cc: cut(x.cc, 2), web: cut(x.web, 600), date: x.date, time: x.time, pax }); return { s: r.slots, p: r.p, ...(r.web ? { web: r.web } : {}) }; } catch { return null; } })) });
       }
       if (at === 'photos') {
         const j = await serp(env, { engine: 'google_maps_photos', category_id: 'CgIYIA', data_id: q.dataId || '' });
