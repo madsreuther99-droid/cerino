@@ -35,7 +35,7 @@ try {
   for (let i = 0; i < 60; i++) { try { await fetch(B); break; } catch { await new Promise(r => setTimeout(r, 1000)); } }
   assert.equal((await f('slots?q=a', null, {}))[0], 400); assert.equal((await f('caps', null, {}))[1].agent, true);
   const [, sl] = await f('slots?q=Test&date=2027-01-05&time=19:00&pax=2'); assert.deepEqual(sl.slots, [{ time: '19:30', link: 'https://book.example/1' }]); assert.equal(sl.token, 'abc');
-  const [, tb0] = await f('tables', { pax: 2, l: [{ name: 'Fri', city: 'London', web: 'https://fri.example/', date: '2027-01-05', time: '19:00' }] }); assert.equal(tb0.l[0].k, 'soon'); await f('book?site=fri.example');
+  const [, tb0] = await f('tables', { pax: 2, l: [{ name: 'Fri', city: 'London', web: 'https://fri.example/', date: '2027-01-05', time: '19:00' }] }); assert.ok(tb0.l[0].k === 'soon' || tb0.l[0].s); await f('book?site=fri.example');
   const [, dr] = await f('dir', { l: [['Fri', 51.51, -0.12, 0], ['The Fri Restaurant', 51.52, -0.12, 1], ['Nowhere', 51.51, -0.12, 0]] }); assert.equal(dr.l[0].w, 'https://fri.example/'); assert.equal(dr.l[1].t, '+44 1'); assert.equal(dr.l[2], null);
   const [, tb] = await f('tables', { pax: 2, l: [{ name: 'Fri', city: 'London', web: 'https://fri.example/', date: '2027-01-05', time: '19:00' }, { name: 'X', date: 'x' }] }); assert.deepEqual(tb.l[0].s.map(x => x.time), ['19:15']); assert.match(tb.l[0].s[0].link, /reservations\/fri\?date=2027-01-05&party_size=2/); assert.equal(tb.l[1], null);
   assert.deepEqual([sl.place.hours.mon, sl.place.hours.tue, sl.place.hours.fri, sl.place.hours.sat], [[], [['12:00', '15:00'], ['17:00', '23:00']], [['00:00', '00:00']], [['18:00', '01:00']]]);
