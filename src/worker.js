@@ -69,6 +69,11 @@ export class Place extends DurableObject {
   async paint() { const o = await this.rawShelf(), P = (await this.ctx.storage.get('pics')) || {}, todo = o.l.filter(r => { const p = P[r.cid || r.name]; return r.city && (!p || !p.u && r.web && !p.w); }), L = todo.slice(0, 24); if (!L.length) return;
     await this.ctx.storage.setAlarm(Date.now() + 3e4); await Promise.all(L.map(async r => { let v = { w: r.web ? 1 : 0 }; try { const x = await imgs({ ...this.env, GOOGLE_PLACES_KEY: '' }, { n: 1, site: r.web || '', name: r.name, city: r.city, cc: r.cc || '' }), g = x.l[0]; v = { ...v, ...(x.site ? { s: x.site } : {}), ...(g ? { u: g.url, p: g.s, b: g.by, a: g.at } : {}) }; } catch {} P[r.cid || r.name] = v; }));
     await this.ctx.storage.put('pics', P); if (todo.length > L.length) await this.ctx.storage.setAlarm(Date.now() + 50); else await this.ctx.storage.deleteAlarm(); }
+  // One Google account, one collection. It is kept under a scrambled account number, so the same places are there on every device
+  async saveMe(t) { const old = (await this.ctx.storage.get('mn')) || 0, n = Math.ceil(t.length / 4e5); for (let i = 0; i < n; i++) await this.ctx.storage.put('m' + i, t.slice(i * 4e5, (i + 1) * 4e5)); await this.ctx.storage.put('mn', n); for (let i = n; i < old; i++) await this.ctx.storage.delete('m' + i); }
+  async loadMe() { const n = await this.ctx.storage.get('mn'); if (!n) return null; let t = ''; for (let i = 0; i < n; i++) t += await this.ctx.storage.get('m' + i); return t; }
+  async dropMe() { await this.ctx.storage.deleteAll(); }
+  async packed(set) { if (set) await this.ctx.storage.put('lp', set); return (await this.ctx.storage.get('lp')) || 0; }
   // Google gives 1,000 pictures a month for free. This stops before that, so they never cost anything
   async spend(max) { const n = (await this.ctx.storage.get('n')) || 0; if (n >= max) return false; await this.ctx.storage.put('n', n + 1); return true; }
   // One guest photo per restaurant, shown to everyone. The first one stays, and three reports take it down
@@ -148,17 +153,26 @@ const google = async (req, env, u, at) => {
   const token = b => fetch((base || 'https://oauth2.googleapis.com') + '/token', { method: 'POST', body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, ...b }) }).then(r => r.json());
   const pack = async t => (await fetch((base ? base + '/v1/' : DP) + 'portabilityArchive:initiate', { method: 'POST', headers: { authorization: 'Bearer ' + t, 'content-type': 'application/json' }, body: JSON.stringify({ resources: ['saved.collections'] }) })).json();
   if (at === 'google/start') {
-    const quiet = open && sid && u.searchParams.has('quiet'), id = quiet ? sid : crypto.randomUUID();
+    const quiet = open && sid && u.searchParams.has('quiet'), places = open && sid && u.searchParams.has('places'), id = quiet || places ? sid : crypto.randomUUID();
+    // Google does not let the login and the export share one question, so the login comes first and is enough on a new device
+    if (open && !quiet && !places) return go('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: back, scope: 'openid', state: id + '.w', response_type: 'token' }), id);
     return go('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: back, scope: G, state: id + (quiet ? '.q' : ''), ...(open ? { response_type: 'token', ...(quiet ? { prompt: 'none' } : {}) } : { response_type: 'code', access_type: 'offline', prompt: 'consent' }) }), id);
   }
   if (at === 'google/callback' && open) return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Cerino</title><script>
-const h = new URLSearchParams(location.hash.slice(1)), s = h.get('state') || '', q = s.endsWith('.q'), no = q ? '/#google-later' : '/#google-nej';
+const h = new URLSearchParams(location.hash.slice(1)), s = h.get('state') || '', q = s.endsWith('.q'), w = s.endsWith('.w'), no = q ? '/#google-later' : '/#google-nej';
 history.replaceState(null, '', location.pathname);
-if (!h.get('access_token')) location.replace(no); else fetch('/api/google/token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: h.get('access_token'), state: s }) }).then(r => location.replace(r.ok ? (q ? '/#google-quiet' : '/#google') : no), () => location.replace(no));
+if (!h.get('access_token')) location.replace(no); else if (w) fetch('/api/google/who', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: h.get('access_token'), state: s }) }).then(r => location.replace(r.ok ? '/#google-in' : no), () => location.replace(no)); else fetch('/api/google/token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: h.get('access_token'), state: s }) }).then(r => location.replace(r.ok ? (q ? '/#google-quiet' : '/#google') : r.status === 429 && !q ? '/#google-day' : no), () => location.replace(no));
 </script>`, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+  if (at === 'google/who' && open && req.method === 'POST') {
+    const b = await req.json(); if (!sid || b.state !== sid + '.w' || !/^[\w.~+/=-]{20,3000}$/.test(b.token || '')) return J({ error: 'Continue with Google again' }, 401);
+    const i = await (await fetch((base || 'https://oauth2.googleapis.com') + '/tokeninfo?access_token=' + encodeURIComponent(b.token))).json().catch(() => ({})); if (i.aud !== env.GOOGLE_CLIENT_ID) return J({ error: 'Continue with Google again' }, 401); // only a token made for Cerino counts
+    let sub = i.sub; if (!sub) sub = (await (await fetch(base ? base + '/userinfo' : 'https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: 'Bearer ' + b.token } })).json().catch(() => ({}))).sub; if (!/^\w{3,60}$/.test(sub || '')) return J({ error: 'Continue with Google again' }, 401);
+    const who = b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('cerino|' + sub))).replace(/\W/g, '').slice(0, 40); await acc(env, sid).put({ who }); return J({ ok: 1 });
+  }
   if (at === 'google/token' && open && req.method === 'POST') {
     const b = await req.json(); if (!sid || cut(b.state, 60).replace(/\.q$/, '') !== sid || !/^[\w.~+/=-]{20,3000}$/.test(b.token || '')) return J({ error: 'Continue with Google again' }, 401);
-    const j = await pack(b.token); if (!j.archiveJobId) { console.log('google', j.error?.message); return J({ error: 'Google did not start the export' }, 502); }
+    const j = await pack(b.token); if (!j.archiveJobId) { console.log('google', j.error?.status, j.error?.message); return J({ error: 'Google did not start the export' }, j.error?.code === 429 || /EXHAUSTED|ALREADY|PRECONDITION/.test(j.error?.status || '') ? 429 : 502); }
+    const w = (await acc(env, sid).read())?.who; if (w) await at1(env, 'me|' + w).packed(Date.now());
     await acc(env, sid).put({ token: b.token, refresh: null, timed: j.accessType === 'ACCESS_TYPE_TIME_BASED', job: j.archiveJobId, last: Date.now() }); return J({ ok: 1 });
   }
   if (at === 'google/callback') {
@@ -169,9 +183,9 @@ if (!h.get('access_token')) location.replace(no); else fetch('/api/google/token'
     return go('/#google');
   }
   const box = sid && acc(env, sid), o = box && await box.read(); if (!o) return J({ error: 'Continue with Google again' }, 401);
-  if (at === 'google/out' && req.method === 'POST') { await fetch((base || 'https://oauth2.googleapis.com') + '/revoke', { method: 'POST', body: new URLSearchParams({ token: o.refresh || o.token }) }).catch(() => {}); await box.drop(); return new Response(null, { status: 204, headers: { 'set-cookie': 'gi=; Path=/api; Max-Age=0' } }); }
+  if (at === 'google/out' && req.method === 'POST') { await fetch((base || 'https://oauth2.googleapis.com') + '/revoke', { method: 'POST', body: new URLSearchParams({ token: o.refresh || o.token }) }).catch(() => {}); if (o.who && u.searchParams.has('all')) await at1(env, 'me|' + o.who).dropMe(); await box.drop(); return new Response(null, { status: 204, headers: { 'set-cookie': 'gi=; Path=/api; Max-Age=0' } }); }
   if (at === 'google/again' && req.method === 'POST') {
-    if (o.job) return J({ state: 'waiting' }); if (!o.refresh && !o.timed) return J({ state: 'once' }); if (Date.now() - o.last < DAY) return J({ state: 'fresh' }); if (!o.refresh) return J({ state: 'login' }); // Google allows one export a day
+    if (o.job) return J({ state: 'waiting' }); if (o.who && open) return J({ state: Date.now() - await at1(env, 'me|' + o.who).packed() < DAY ? 'fresh' : 'login' }); if (!o.refresh && !o.timed) return J({ state: 'once' }); if (Date.now() - o.last < DAY) return J({ state: 'fresh' }); if (!o.refresh) return J({ state: 'login' }); // Google allows one export a day
     const t = await token({ refresh_token: o.refresh, grant_type: 'refresh_token' }); if (!t.access_token) { await box.put({ refresh: null }); return J({ state: 'once' }); }
     const j = await pack(t.access_token); await box.put({ last: Date.now(), ...(j.archiveJobId ? { token: t.access_token, job: j.archiveJobId } : {}) }); return J({ state: j.archiveJobId ? 'waiting' : 'fresh' });
   }
@@ -326,7 +340,7 @@ export default {
     const u = new URL(req.url), q = Object.fromEntries(u.searchParams), at = u.pathname.replace('/api/', '');
     if (!u.pathname.startsWith('/api/')) { if (env.ASSETS) return env.ASSETS.fetch(req); // without its own files the server shows the GitHub Pages copy
       const r = await fetch((env.SITE || 'https://madsreuther99-droid.github.io/cerino') + u.pathname, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', cf: { cacheTtl: 60 } }), h = new Headers(r.headers); h.delete('set-cookie'); if (u.pathname === '/sw.js') h.set('cache-control', 'no-cache'); return new Response(r.body, { status: r.status, headers: h }); }
-    if (+req.headers.get('content-length') > (at === 'move' || at === 'shelf' ? 6e6 : 900000)) return J({ error: 'Too large' }, 413);
+    if (+req.headers.get('content-length') > (at === 'move' || at === 'shelf' || at === 'me' ? 6e6 : 900000)) return J({ error: 'Too large' }, 413);
     try {
       if (at.startsWith('google/')) return await google(req, env, u, at);
       const dir = env.DIRECTORY.get(env.DIRECTORY.idFromName('top')), prof = c => env.PROFILE.get(env.PROFILE.idFromName(c));
@@ -378,6 +392,11 @@ export default {
       if (bl && req.method === 'DELETE') { await dir.block(bl[1]); return J({ ok: 1 }); }
       if (at === 'caps') return J({ tables: !!env.SERPAPI_KEY, agent: !!env.ANTHROPIC_API_KEY, google: !!env.GOOGLE_CLIENT_ID, photos: !!env.GOOGLE_PLACES_KEY });
       // Moves a collection and its Google login to another phone. The link works once and for one hour
+      if (at === 'me') {
+        const s = sidOf(req), who = s && (await acc(env, s).read())?.who; if (!who) return J({ error: 'Continue with Google' }, 401); const me = at1(env, 'me|' + who);
+        if (req.method === 'GET') { const t = await me.loadMe(); return t ? new Response(t, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }) : J({ l: [] }); }
+        const t = await req.text(); if (t.length > 6e6) return J({ error: 'Too large' }, 413); const b = JSON.parse(t); if (!Array.isArray(b.l) || b.l.length > 12000) return J({ error: 'Invalid' }, 400); await me.saveMe(t); return J({ ok: 1 });
+      }
       if (at === 'move' && req.method === 'POST') {
         const t = await req.text(); if (t.length > 6e6) return J({ error: 'The collection is too big to move' }, 413); const b = JSON.parse(t); if (!Array.isArray(b.l) || !b.l.length) return J({ error: 'There is nothing to move' }, 400);
         const c = crypto.randomUUID(); await acc(env, 'move-' + c).pack(t, sidOf(req) || ''); return J({ code: c });
