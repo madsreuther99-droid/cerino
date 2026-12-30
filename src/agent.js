@@ -50,7 +50,7 @@ const step1 = (all, pax, time, onDay, tried) => { const S = (o, x) => !o.off && 
   if (!onDay) { const d = all.find(o => (!o.k || o.k.startsWith('input')) && S(o) && o.t.length < 40 && WHEN.test(o.t)); if (d) return use(d, { do: 'click', id: d.id }); }
   const m = all.find(o => !o.k && S(o) && o.t.length < 60 && (+time.slice(0, 2) >= 16 ? EVE : NOON).test(o.t)); if (m) return use(m, { do: 'click', id: m.id });
   const go = all.find(o => (!o.k || o.k === 'input submit') && S(o, onDay ? 'd' : '') && o.t.length < 26 && GO.test(o.t) && !/billede|image|photo|slide|bild/i.test(o.t)); return go ? use(go, { do: 'click', id: go.id }, onDay ? 'd' : '') : ''; };
-export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = () => {}, path = [] }) => {
+export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = () => {}, path = [], name = '' }) => {
   // The steps that worked last time are taken again without asking the model. Guests are written as # so the way fits any table
   const way = [], say = t => String(t || '').replace(new RegExp('(^|\\D)' + pax + '(?!\\d)', 'g'), '$1#').trim().slice(0, 80); let known = path.slice();
   const end = Date.now() + ms, D = new Date(date + 'T12:00:00Z'), day = D.getUTCDate(), said = D.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }), done = [];
@@ -65,6 +65,8 @@ export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = 
     if (!S.length) return { k: 'none' }; const text = S.map(x => x[1].t).join('\n---\n').slice(0, 2600); if (S.some(x => x[1].box) || WALL.test(text.slice(0, 900))) return { k: 'no' };
     const all = S.flatMap(([f, s]) => s.out.map(o => ({ ...o, f }))), byId = id => all.find(o => o.id === String(id));
     const cookie = step < 3 && all.find(o => NONEED.test(o.t)); if (cookie) { await ev(cookie.f, DO, [cookie.id, 'click']).catch(() => {}); await wait(500); step--; if (done.push('closed the cookie box') > 3) step++; continue; }
+    // A group with one page for all its restaurants. Only the right name is pressed, and without it nobody guesses
+    if (/(vælg|choose|select|välj|velg|choisi\w*|elige|scegli|wählen)( sie| a| your| un| une| en| din| ett)? (restaurant|venue|location|ristorante|restaurante)/i.test(text)) { const f = s => String(s).toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g, ''), w = f(name.replace(/^restaurant /i, '')), hit = w.length > 2 && all.find(o => !o.off && f(o.t.replace(/^restaurant /i, '')) === w); if (!hit || tried.has('here')) return { k: 'late', why: 'one page for many restaurants' }; tried.set('here', 1); await ev(hit.f, DO, [hit.id, 'click']).catch(() => {}); done.push('chose ' + name); await wait(1500); continue; }
     const list = all.filter(o => !NEVER.test(o.t) && !(tried.get(o.t + o.n) > 1)).slice(0, 110).map(o => `${o.id} ${o.k ? '[' + o.k + '] ' : ''}${o.t || o.n || ''}${o.d ? ' {' + o.d + '}' : ''}${o.o ? ' options: ' + o.o.join(' | ') + ' chosen: ' + o.v : ''}${o.on ? ' CHOSEN' : ''}${o.off ? ' OFF' : ''}`).join('\n');
     // The day is found by plain code, not by the model, so it can never be the wrong month
     if (!onDay) { let hit = ''; for (const [f] of S) { hit = await ev(f, PICK, [MNAMES, D.getUTCFullYear(), D.getUTCMonth(), day]).catch(() => ''); if (hit) break; } if (hit === 'off') { log(step, 'the day cannot be chosen'); return { k: 'ok', times: [], way }; } if (hit) { onDay = true; log(step, 'day ' + date); done.push('chose the day ' + date); await wait(1500); continue; } }
