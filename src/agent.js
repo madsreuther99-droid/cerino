@@ -50,7 +50,7 @@ const step1 = (all, pax, time, onDay, tried) => { const S = (o, x) => !o.off && 
   if (!onDay) { const d = all.find(o => (!o.k || o.k.startsWith('input')) && S(o) && o.t.length < 40 && WHEN.test(o.t)); if (d) return use(d, { do: 'click', id: d.id }); }
   const m = all.find(o => !o.k && S(o) && o.t.length < 60 && (+time.slice(0, 2) >= 16 ? EVE : NOON).test(o.t)); if (m) return use(m, { do: 'click', id: m.id });
   const go = all.find(o => (!o.k || o.k === 'input submit') && S(o, onDay ? 'd' : '') && o.t.length < 26 && GO.test(o.t) && !/billede|image|photo|slide|bild/i.test(o.t)); return go ? use(go, { do: 'click', id: go.id }, onDay ? 'd' : '') : ''; };
-export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = () => {}, path = [], name = '' }) => {
+export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = () => {}, path = [], name = '', pick }) => {
   // The steps that worked last time are taken again without asking the model. Guests are written as # so the way fits any table
   const way = [], say = t => String(t || '').replace(new RegExp('(^|\\D)' + pax + '(?!\\d)', 'g'), '$1#').trim().slice(0, 80); let known = path.slice();
   const end = Date.now() + ms, D = new Date(date + 'T12:00:00Z'), day = D.getUTCDate(), said = D.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }), done = [];
@@ -76,6 +76,8 @@ export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = 
     // The first door is nearly always a button that says book. It is pressed without asking the model
     if (!raw && step < 2 && !door && !all.some(o => clock(o.t) && o.t.length < 9)) { const d = all.find(o => !o.off && o.k === '' && DOOR.test(o.t)); if (d) { door = true; raw = JSON.stringify({ do: 'click', id: d.id }); } }
     if (!raw) raw = step1(all, pax, time, onDay, tried);
+    // Jeff chooses between the buttons that are there. When he is not sure, the bigger model is asked
+    if (!raw && pick && !same) { const O = {}, B = []; for (const o of all) if (B.length < 24 && !o.off && !o.on && o.k === '' && o.t.length > 1 && !NEVER.test(o.t) && !clock(o.t) && !(tried.get(o.t + o.n) > 0) && !B.some(x => x.t === o.t)) { O['b' + B.length] = o.t; B.push(o); } if (B.length > 1) { O.none = 'None of these leads to the free times'; const r = await pick(`Wanted: ${pax} guests on ${said}, around ${time}\nDone so far: ${done.slice(-4).join('; ') || 'nothing'}\nThe page says:\n${text.slice(0, 1600)}`, O).catch(() => null), b = r?.p > .6 && B[+String(r.c).slice(1)]; if (b) raw = JSON.stringify({ do: 'click', id: b.id }); } }
     if (!raw) try { raw = await ask([{ role: 'system', content: HOW }, { role: 'user', content: `Wanted: ${pax} guests on ${said} (${date}), around ${time}.\nDone so far: ${done.join('; ') || 'nothing'}${same ? '. The last step changed nothing, try something else.' : ''}\n\nPAGE TEXT\n${text}\n\nTHINGS YOU CAN USE\n${list}\n` }]); } catch (e) { return { k: 'late', why: 'model ' + String(e.message).slice(0, 160) }; }
     try { a = JSON.parse(String(raw).replace(/<think>[\s\S]*?<\/think>/g, '').match(/\{[\s\S]*?\}/)[0]); } catch { a = { do: 'none' }; log(step, 'raw ' + String(raw).slice(0, 140)); done.push('the answer was not valid JSON'); }
     log(step, JSON.stringify(a) + ' ' + (byId(a.id)?.t || '').slice(0, 40));
