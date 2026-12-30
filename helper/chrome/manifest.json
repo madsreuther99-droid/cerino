@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3, "name": "Cerino", "version": "1.0", "minimum_chrome_version": "120",
+  "description": "Looks for free tables in your own Chrome, one place at a time. It never books, pays or logs in.",
+  "icons": { "128": "icon.png" }, "action": { "default_title": "Open Cerino" },
+  "background": { "service_worker": "bg.js", "type": "module" },
+  "permissions": ["alarms", "scripting", "tabs", "tabGroups", "notifications", "storage", "webNavigation"],
+  "host_permissions": ["https://*/*"]
+}
