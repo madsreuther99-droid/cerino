@@ -1,0 +1,27 @@
+name: iPhone app
+on:
+  workflow_dispatch:
+  push: { branches: [main], paths: ["ios/**", "src/slow.js", "src/agent.js", .github/workflows/iphone.yml] }
+permissions: { contents: read }
+concurrency: { group: iphone, cancel-in-progress: true }
+jobs:
+  build:
+    if: github.repository == 'madsreuther99-droid/cerino'
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild -version && brew install xcodegen && cd ios && xcodegen
+      - name: Try it on a simulated iPhone
+        run: |
+          node ios/mock.mjs & sleep 2
+          D=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [^(]+\([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}')
+          cd ios && set -o pipefail && xcodebuild test -project Cerino.xcodeproj -scheme Cerino -destination "id=$D" -derivedDataPath /tmp/dd CODE_SIGNING_ALLOWED=NO 2>&1 | grep -vE '^\s+(cd|export|/Applications|builtin)' | grep -E 'error|warning: unre|GOT|Test (Case|Suite)|XCTAssert|\*\*' | tail -60
+      - name: Show Cerino as it opens
+        if: success()
+        run: |
+          D=$(xcrun simctl list devices booted | grep -m1 -oE '[0-9A-F-]{36}' || true); [ -n "$D" ] || { D=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [^(]+\([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}'); xcrun simctl boot $D; xcrun simctl bootstatus $D; }
+          xcrun simctl install $D /tmp/dd/Build/Products/Debug-iphonesimulator/Cerino.app && xcrun simctl launch $D app.cerino.ios; sleep 25; xcrun simctl io $D screenshot shot.png
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with: { name: screen, path: shot.png }

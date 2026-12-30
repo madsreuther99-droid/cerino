@@ -1,0 +1,15 @@
+// Imitated booking pages, so the phone app can be tried without asking a real restaurant
+import http from 'node:http'; import fs from 'node:fs';
+const ap = m => `${(Math.floor(m / 60) + 11) % 12 + 1}:${String(m % 60).padStart(2, '0')} ${m >= 720 ? 'PM' : 'AM'}`;
+const book = `<h1>Book</h1><select name=guests><option>1<option>2<option>3<option>4</select><h3>January 2027</h3><div>${Array.from({ length: 31 }, (_, i) => `<button onclick="t.innerHTML='<button>18:30</button><button>20:00</button>'">${i + 1}</button>`).join('')}</div><div id=t></div>`;
+const shell = `<!doctype html><meta name=viewport content="width=device-width"><h1>Cerino</h1><script type=module>
+import { slowOf } from '/slow.js'; const n = (op, o = {}) => webkit.messageHandlers.cerino.postMessage({ op, ...o }), B = location.origin, O = {};
+const go = slowOf({ base: B, api: async () => ({}), open: url => n('open', { url }), run: (fn, args = [], frame = 0) => n('run', { fn: String(fn), args, frame }), frames: () => n('frames') }), d = { date: '2027-01-29', time: '19:00', pax: 2 };
+try { O.file = await n('open', { url: 'file:///etc/hosts' }).then(() => 'opened', () => 'refused'); await n('begin', { n: 6, title: 'Test' }); for (const g of ['FREE', 'FULL', 'LATER']) { const v = await go({ ...d, g }); O[g] = v.k === 'ok' ? v.times.join() : v.k; } for (const u of ['book', 'many', 'kid']) { const v = await go({ ...d, u: B + '/' + u, name: 'Superbon' }); O[u] = v.k === 'ok' ? v.times.join() : v.k; } await n('end'); } catch (e) { O.err = String(e); } window.OUT = JSON.stringify(O);</script>`;
+http.createServer((q, s) => { const u = new URL(q.url, 'http://x'), out = (t, c = 'text/html') => { s.setHeader('content-type', c + '; charset=utf-8'); s.end(t); };
+  if (/^\/(slow|agent)\.js$/.test(u.pathname)) return out(fs.readFileSync(new URL('../src' + u.pathname, import.meta.url)), 'text/javascript'); if (u.pathname === '/shell') return out(shell); if (u.pathname === '/book') return out(book);
+  if (u.pathname === '/many') return out(`<p>Vælg restaurant</p><a href=# onclick="location='/nowhere'">Olise</a> <a href=# onclick="location='/book';return false">Superbon</a>`);
+  if (u.pathname === '/kid') return out(`<h1>Our room</h1><iframe src="http://localhost:8899/book" width=380 height=700></iframe>`);
+  if (u.pathname === '/maps/reserve/dine') { const c = u.searchParams.get('c'), t = new Date(u.searchParams.get('ssst')), m = t.getUTCHours() * 60 + t.getUTCMinutes() + 60, L = Array.from({ length: 9 }, (_, i) => m - 60 + i * 15), B = f => L.map(x => `<button ${f(x) ? '' : 'disabled'}>${ap(x)}</button>`).join('');
+    const body = { FREE: B(x => x === m + 30 || x === m + 45), FULL: '<p>There are no tables available from 5:00 PM to 9:00 PM.</p>', LATER: B(x => x === 1260) }[c]; return out(`<body></body><script>setTimeout(()=>document.body.innerHTML=${JSON.stringify(`<div role=combobox>${u.searchParams.get('ps')}</div><div role=group aria-label="Select reservation date"><button>Fri, Jan 29</button></div><div role=combobox>${ap(m)}</div>${body}`)},900)</script>`); }
+  s.statusCode = 404; out('no'); }).listen(8899, () => console.log('ready'));
