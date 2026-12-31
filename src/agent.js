@@ -1,8 +1,8 @@
 // Cerino's agent. A free open model (Gemma) looks at a restaurant's own booking page in a real browser and picks date and guests like any guest would.
 // It says who it is, it never writes personal details, never books (that is book.js, and only after a yes), and it leaves at once when a site asks for a human or does not want machines
 export const NOGO = /(^|\.)(formitable|thefork|lafourchette|eltenedor|opentable|covermanager|easytable|easytablebooking|dinnerbooking|superbexperience|dinesuperb|resy|exploretock|elyrasystems|facebook|instagram|tripadvisor|google|whatsapp|wa)\.[a-z.]{2,8}$/i;
-// These let an assistant that helps one guest use their booking pages. easyTable says so in its rules, DinnerBooking asks for ten seconds between pages, Superb sets no limit. So the guest's own phone may open them, one at a time. The server never does
-export const GUEST = /(^|\.)(easytable|easytablebooking|dinnerbooking|superbexperience|dinesuperb)\.[a-z.]{2,8}$/i;
+// easyTable's rules for book.easytable.com say an assistant that helps a guest may use the booking pages, so the guest's own phone may open them, one at a time. Superb asks for written consent first and DinnerBooking closes its pages with times to robots, so those stay shut. The server opens none of them
+export const GUEST = /(^|\.)(easytable|easytablebooking)\.[a-z.]{2,8}$/i;
 export const WALL = /verify (that )?you are (a )?human|are you a robot|i'?m not a robot|checking your browser|unusual traffic|access denied|attention required|just a moment|enable javascript and cookies|complete the security check/i;
 const NEVER = /\b(confirm|complete|submit|finish|pay|payment|checkout|log ?in|sign ?(in|up)|create account|bekr[æa]ft|gennemf[øo]r|betal|bekräfta|slutför|bekreft|fullf[øo]r|confirmer|valider|payer|conferma|paga|confirmar|pagar|bestätigen|absenden|bezahlen|vahvista|maksa)\b/i;
 const DOOR = /^\W*(je )?(r[ée]serve[rz]?|r[ée]servations?|booke?|booking|bestil|boka|bestill|prenota|reserva|reservar|reservieren|tisch reservieren|varaa)( (en ligne|online|now|ici|here|une table|a table|your table|votre table|ma table|bord|et bord|un tavolo|mesa|una mesa|pöytä))*\W*$/i;

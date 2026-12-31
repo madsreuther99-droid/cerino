@@ -17,7 +17,7 @@ const google = async o => { const say = new Date(o.date + 'T12:00:00Z').toLocale
   // It shows an hour to each side. When that is all full, it looks a little later before it says so
   if (!all.size && saw) { await wait(2500); at = Math.min(want + 90, 1410); p = await see(at); if (p.human) return { human: 1 }; if (p.n && right(p)) add(p); } return saw ? { k: 'ok', times: [...all].filter(Boolean).sort(), u } : { k: 'late' }; };
 // Any other booking page is read by the same agent as on the server. Plain code does nearly all of it, a small free open model helps when it is stuck
-const last = {}, shut = new Set, sys = u => (new URL(u).hostname.match(/easytable|dinnerbooking|superb/) || [''])[0];
+const last = {}, shut = new Set, sys = u => (new URL(u).hostname.match(/easytable/) || [''])[0];
 const other = async o => { const s0 = sys(o.u); if (shut.has(s0)) return { k: 'no' }; if (s0) { const w = (last[s0] || 0) + 10500 - Date.now(); if (w > 0) await wait(w); last[s0] = Date.now(); } let F = []; const fr = async () => { F = (await frames()).map(f => ({ url: () => f.url, evaluate: async (fn, ...a) => { const v = await run(fn, a, f.id); await fr(); return v; } })); }, page = { goto: async u => { const s = await open(u); await fr(); return s ? { status: () => s } : null; }, frames: () => F, evaluate: (fn, ...a) => run(fn, a) };
   const v = await look({ page, url: o.u, date: o.date, time: o.time, pax: o.pax, path: o.path || [], name: o.name, guest: true, pick: (s, o) => jeff('press', s, o), ms: 60000, ask: async m => { const j = await api('', { ask: m }); if (!j.t) throw Error('model'); return j.t; } }); if (s0 && v.k === 'no') shut.add(s0); return { k: v.k, times: v.times }; };
 return o => o.g ? google(o) : other(o); };
