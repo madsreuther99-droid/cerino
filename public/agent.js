@@ -1,6 +1,8 @@
 // Cerino's agent. A free open model (Gemma) looks at a restaurant's own booking page in a real browser and picks date and guests like any guest would.
 // It says who it is, it never writes personal details, never books (that is book.js, and only after a yes), and it leaves at once when a site asks for a human or does not want machines
 export const NOGO = /(^|\.)(formitable|thefork|lafourchette|eltenedor|opentable|covermanager|easytable|easytablebooking|dinnerbooking|superbexperience|dinesuperb|resy|exploretock|elyrasystems|facebook|instagram|tripadvisor|google|whatsapp|wa)\.[a-z.]{2,8}$/i;
+// These let an assistant that helps one guest use their booking pages. easyTable says so in its rules, DinnerBooking asks for ten seconds between pages, Superb sets no limit. So the guest's own phone may open them, one at a time. The server never does
+export const GUEST = /(^|\.)(easytable|easytablebooking|dinnerbooking|superbexperience|dinesuperb)\.[a-z.]{2,8}$/i;
 export const WALL = /verify (that )?you are (a )?human|are you a robot|i'?m not a robot|checking your browser|unusual traffic|access denied|attention required|just a moment|enable javascript and cookies|complete the security check/i;
 const NEVER = /\b(confirm|complete|submit|finish|pay|payment|checkout|log ?in|sign ?(in|up)|create account|bekr[æa]ft|gennemf[øo]r|betal|bekräfta|slutför|bekreft|fullf[øo]r|confirmer|valider|payer|conferma|paga|confirmar|pagar|bestätigen|absenden|bezahlen|vahvista|maksa)\b/i;
 const DOOR = /^\W*(je )?(r[ée]serve[rz]?|r[ée]servations?|booke?|booking|bestil|boka|bestill|prenota|reserva|reservar|reservieren|tisch reservieren|varaa)( (en ligne|online|now|ici|here|une table|a table|your table|votre table|ma table|bord|et bord|un tavolo|mesa|una mesa|pöytä))*\W*$/i;
@@ -55,11 +57,11 @@ const step1 = (all, pax, time, onDay, tried) => { const S = (o, x) => !o.off && 
   if (!onDay) { const d = all.find(o => (!o.k || o.k.startsWith('input')) && S(o) && o.t.length < 40 && WHEN.test(o.t)); if (d) return use(d, { do: 'click', id: d.id }); }
   const m = all.find(o => !o.k && S(o) && o.t.length < 60 && (+time.slice(0, 2) >= 16 ? EVE : NOON).test(o.t)); if (m) return use(m, { do: 'click', id: m.id });
   const go = all.find(o => (!o.k || o.k === 'input submit') && S(o, onDay ? 'd' : '') && o.t.length < 26 && GO.test(o.t) && !/billede|image|photo|slide|bild/i.test(o.t)); return go ? use(go, { do: 'click', id: go.id }, onDay ? 'd' : '') : ''; };
-export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = () => {}, path = [], name = '', pick }) => {
+export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = () => {}, path = [], name = '', pick, guest = false }) => {
   // The steps that worked last time are taken again without asking the model. Guests are written as # so the way fits any table
   const way = [], say = t => String(t || '').replace(new RegExp('(^|\\D)' + pax + '(?!\\d)', 'g'), '$1#').trim().slice(0, 80); let known = path.slice();
   const end = Date.now() + ms, D = new Date(date + 'T12:00:00Z'), day = D.getUTCDate(), said = D.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }), done = [];
-  if (NOGO.test(host(url))) return { k: 'no' };
+  const nogo = h => NOGO.test(h) && !(guest && GUEST.test(h)); if (nogo(host(url))) return { k: 'no' };
   // A site may live only with or without www, or only without a certificate
   await page.setExtraHTTPHeaders?.({ 'accept-language': 'en-GB,en;q=0.9' })?.catch?.(() => {});
   const U = new URL(url), www = new URL(url), http = new URL(url); www.hostname = U.hostname.startsWith('www.') ? U.hostname.slice(4) : 'www.' + U.hostname; http.protocol = 'http:'; let r; for (const x of [U, www, http]) try { r = await page.goto(x.href, { waitUntil: 'domcontentloaded', timeout: 14000 }); break; } catch (e) { if (/timeout/i.test(e.message)) break; if (x === http || !/ERR_(NAME|CERT|CONNECTION_REFUSED|SSL)/.test(e.message)) throw e; } if (r && [401, 403, 429].includes(r.status())) return { k: 'no' };
@@ -67,7 +69,7 @@ export const look = async ({ page, ask, url, date, time, pax, ms = 38000, log = 
   for (let i = 0; i < 9; i++) { await wait(i ? 700 : 1200); let n = 0; for (const f of page.frames().slice(0, 8)) n += await ev(f, () => [...document.querySelectorAll('button,select,input,[role=button],[role=gridcell],[data-date]')].filter(e => e.getBoundingClientRect().height > 3).length).catch(() => 0); const busy = await ev(page, () => /^\s*(loading|laster|indlæser|cargando|chargement|caricamento|laddar)\b/im.test(document.body?.innerText?.slice(-400) || '')).catch(() => false); if (n > 3 && !busy) break; }
   let eng = 0, door = false, last = '', gave = 0, onDay = false; const tried = new Map;
   for (let step = 0; step < 12 && Date.now() < end; step++) {
-    const F = page.frames().slice(0, 8), S = []; for (let i = 0; i < F.length; i++) { const h = host(F[i].url()); if (h && NOGO.test(h) && !/google|facebook|instagram/i.test(h)) { const big = i ? await ev(F[i], () => innerHeight > 150 && innerWidth > 200).catch(() => false) : true; if (big) return { k: 'no' }; continue; } const s = await ev(F[i], SCAN, i).catch(() => null); if (s) S.push([F[i], s]); }
+    const F = page.frames().slice(0, 8), S = []; for (let i = 0; i < F.length; i++) { const h = host(F[i].url()); if (h && nogo(h) && !/google|facebook|instagram/i.test(h)) { const big = i ? await ev(F[i], () => innerHeight > 150 && innerWidth > 200).catch(() => false) : true; if (big) return { k: 'no' }; continue; } const s = await ev(F[i], SCAN, i).catch(() => null); if (s) S.push([F[i], s]); }
     if (!S.length) return { k: 'none' }; const text = S.map(x => x[1].t).join('\n---\n').slice(0, 2600); if (S.some(x => x[1].box) || WALL.test(text.slice(0, 900))) return { k: 'no' };
     const all = S.flatMap(([f, s]) => s.out.map(o => ({ ...o, f }))), byId = id => all.find(o => o.id === String(id));
     const cookie = step < 3 && all.find(o => NONEED.test(o.t)); if (cookie) { await ev(cookie.f, DO, [cookie.id, 'click']).catch(() => {}); await wait(500); step--; if (done.push('closed the cookie box') > 3) step++; continue; }

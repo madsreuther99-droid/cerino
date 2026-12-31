@@ -4,7 +4,7 @@ import { tileAt, around, houses as skyHouses } from './sun.js';
 import { DurableObject } from 'cloudflare:workers';
 import TOWNS from './towns.js';
 import '../public/prompts.js';
-import { look as lookAt, NOGO, DO, SCAN, HOW, inEng } from './agent.js';
+import { look as lookAt, NOGO, DO, SCAN, HOW, inEng, GUEST } from './agent.js';
 import { book as bookIt } from './book.js';
 const J = (x, s = 200) => Response.json(x, { status: s, headers: { 'cache-control': 'no-store' } });
 const cut = (s, n) => String(s ?? '').slice(0, n);
@@ -133,7 +133,7 @@ export class Place extends DurableObject {
   async slowStop() { const j = await this.ctx.storage.get('sj'); if (j && !j.done) await this.ctx.storage.put('sj', { ...j, done: Date.now(), off: 1 }); }
   async slowTake() { const t = Date.now(), seen = (await this.ctx.storage.get('seen')) || 0; if (t - seen > 50000) await this.ctx.storage.put('seen', t); const j = await this.ctx.storage.get('sj'); if (!j || j.done) return null; const o = { date: j.date, time: j.time, pax: j.pax };
     for (let i = 0; i < 25; i++) { const x = j.l.find(x => !j.r[x.id] && !(t - (x.tk || 0) < 24e4)); if (!x) break; if ((x.n = (x.n || 0) + 1) > 2) { j.r[x.id] = { k: 'late', gu: x.gu || '' }; continue; }
-      if (!x.gu && !x.u) { const g = await at1(this.env, 'gtok|' + key(x.name + ' ' + x.city)).gtok().catch(() => ''); if (g && g !== '-') x.gu = 'https://www.google.com/maps/reserve/v/dine/c/' + g; else x.u = await askUrl(this.env, { ...x, ...o }).catch(() => ''); }
+      if (!x.gu && !x.u) { const g = await at1(this.env, 'gtok|' + key(x.name + ' ' + x.city)).gtok().catch(() => ''); if (g && g !== '-') x.gu = 'https://www.google.com/maps/reserve/v/dine/c/' + g; else x.u = await askUrl(this.env, { ...x, ...o }, 0, 1).catch(() => ''); }
       if (!x.gu && (!x.u || x.u === '!')) { j.r[x.id] = { k: 'none' }; continue; } x.tk = t; j.human = 0; await this.ctx.storage.put('sj', j); return { id: x.id, at: j.at, ...o, ...(x.gu ? { g: x.gu.split('/').pop() } : { u: x.u, name: x.name, path: (await at1(this.env, 'look|' + x.u).known(o)).way }) }; }
     await this.ctx.storage.put('sj', j); await this.slowEnd(j); return null; }
   async slowPut(b) { const j = await this.ctx.storage.get('sj'); if (!j || j.done || j.at !== +b.at) return; if (b.human) { if (!j.human) { j.human = Date.now(); if (j.topic) await tell(this.env, j.topic, { title: 'Google asks if you are there', body: 'Tap its box in Chrome on your computer and Cerino goes on', url: '/' }).catch(() => {}); } const x = j.l.find(x => x.id === b.id); if (x) { x.tk = Date.now(); x.n = 1; } return this.ctx.storage.put('sj', j); }
@@ -283,7 +283,7 @@ const blWhy = async bl => { try { const r = await fetch('https://production-sfo.
 const light = async page => { try { const c = await page.createCDPSession(); await c.send('Network.enable'); await c.send('Network.setBlockedURLs', { urls: ['*.png*', '*.jpg*', '*.jpeg*', '*.webp*', '*.avif*', '*.gif*', '*.mp4*', '*.webm*', '*.woff*', '*.ttf*', '*google-analytics*', '*googletagmanager*', '*facebook.net*', '*hotjar*', '*doubleclick*'] }); } catch {} };
 const isZc = u => /^https:\/\/bookings\.zenchef\.com\//.test(u);
 // The page where one place takes bookings, or nothing if the agent has no business there. A site that turned Cerino away is left alone
-const askUrl = async (env, b, page) => { const rid = b.name && await at1(env, 'gtok|' + key(b.name + ' ' + b.city)).dir().catch(() => ''); if (rid) return bookUrl({ p: 'zenchef', id: rid }, b); const g = mine(await at1(env, 'book|' + b.web).book(b.web, 1), cut(b.name, 120), cut(b.city, 80) + ' ' + cut(b.ar, 60)), url = (g.k === 'none' ? '' : bookUrl(g, { web2: b.web, date: b.date, time: b.time, pax: b.pax }) || b.web).replace(/(&quot;|%22|").*$/, ''); if (!page && OPEN.includes(g.p) && g.id) return '!'; if (!url || !/^https:/.test(url) || NOGO.test(new URL(url).hostname)) return '';
+const askUrl = async (env, b, page, guest) => { const rid = b.name && await at1(env, 'gtok|' + key(b.name + ' ' + b.city)).dir().catch(() => ''); if (rid) return bookUrl({ p: 'zenchef', id: rid }, b); const g = mine(await at1(env, 'book|' + b.web).book(b.web, 1), cut(b.name, 120), cut(b.city, 80) + ' ' + cut(b.ar, 60)), url = (g.k === 'none' ? '' : bookUrl(g, { web2: b.web, date: b.date, time: b.time, pax: b.pax }) || b.web).replace(/(&quot;|%22|").*$/, ''); if (!page && OPEN.includes(g.p) && g.id) return '!'; if (!url || !/^https:/.test(url) || NOGO.test(new URL(url).hostname) && !(guest && GUEST.test(new URL(url).hostname))) return '';
   if (g.k === 'unread') { const s = await fetch(b.web, { headers: { accept: 'text/html', 'user-agent': 'Cerino (link preview; +https://github.com/madsreuther99-droid/cerino)' }, signal: AbortSignal.timeout(6000) }).then(r => r.status, () => 0); if ([401, 403, 429, 451].includes(s)) return ''; } return url; };
 // Messages straight to the phone. The push only wakes the phone, which then fetches the text here
 const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
